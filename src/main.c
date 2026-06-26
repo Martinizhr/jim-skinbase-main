@@ -1,0 +1,463 @@
+/*
+ * Phase-shifted PWM test for the custom R7FA6T1AD3CFM board.
+ *
+ *   RH = P400 = GTIOC6A  (logic analyzer CH14)
+ *   LH = P401 = GTIOC6B  (logic analyzer CH15)
+ *
+ * RH and LH carry the SAME duty cycle, with RH delayed by half a period (180 deg
+ * out of phase) -- i.e. two interleaved pulses, NOT a complementary pair.
+ *
+ * Both pins are GTIOC6A/B of the one GPT channel (6), so a single counter drives
+ * them. GPT one-shot pulse mode (saw-wave, runs every period) lets each output's
+ * rising and falling edge be placed independently:
+ *   GTIOCA (RH) pulse = [GTCCRC, GTCCRD],  GTIOCB (LH) pulse = [GTCCRE, GTCCRF].
+ * We place LH at [1, 1+D] and RH at [1+T/2, 1+T/2+D] (T/2 = 20 counts = 180 deg).
+ *
+ * Clocking: GPT counts PCLKD (= 20 MHz). 40-count period -> 500 kHz. Duty D in
+ * counts = period * pct / 100 (e.g. 10% = 4 counts).
+ *
+ * Duty is capped at 45%: at >= 50% the two same-duty pulses would overlap, and
+ * staying under 45% keeps a margin (and is why no dead time is needed).
+ */
+#include "hal_data.h"
+#include "r_gpt.h"
+#include "r_iic_master.h"
+#include "vector_data.h"
+
+#define PWM_PERIOD_COUNTS    (40U)                     /* 20 MHz / 40 = 500 kHz */
+#define PWM_PHASE_OFFSET     (PWM_PERIOD_COUNTS / 2U)  /* 180 deg = 20 counts   */
+#define PWM_BASE_OFFSET      (1U)                      /* keep edges off count 0 */
+#define PWM_MAX_DUTY_PCT     (45U)                     /* hard duty ceiling      */
+#define PWM_STEP_MS          (10U)                     /* time at each duty step */
+
+#define PWM_DUTY_COUNTS(pct) ((PWM_PERIOD_COUNTS * (pct)) / 100U)
+
+#define GPT_LEADING          (GPT_IO_PIN_ONE_SHOT_LEADING_EDGE)
+#define GPT_TRAILING         (GPT_IO_PIN_ONE_SHOT_TRAILING_EDGE)
+
+static gpt_instance_ctrl_t g_pwm_ctrl;
+
+static const gpt_extended_cfg_t g_pwm_ext =
+{
+    /* Both outputs start low and toggle at their compare matches, producing one
+     * pulse per period. gtior_setting left 0 so FSP configures toggle-mode GTIOR
+     * for one-shot pulse mode. */
+    .gtioca            = { .output_enabled = true, .stop_level = GPT_PIN_LEVEL_HIGH },
+    .gtiocb            = { .output_enabled = true, .stop_level = GPT_PIN_LEVEL_HIGH },
+    .start_source      = GPT_SOURCE_NONE,
+    .stop_source       = GPT_SOURCE_NONE,
+    .clear_source      = GPT_SOURCE_NONE,
+    .capture_a_source  = GPT_SOURCE_NONE,
+    .capture_b_source  = GPT_SOURCE_NONE,
+    .count_up_source   = GPT_SOURCE_NONE,
+    .count_down_source = GPT_SOURCE_NONE,
+    .capture_filter_gtioca = GPT_CAPTURE_FILTER_NONE,
+    .capture_filter_gtiocb = GPT_CAPTURE_FILTER_NONE,
+    .capture_a_ipl     = BSP_IRQ_DISABLED,
+    .capture_b_ipl     = BSP_IRQ_DISABLED,
+    .capture_a_irq     = FSP_INVALID_VECTOR,
+    .capture_b_irq     = FSP_INVALID_VECTOR,
+    .p_pwm_cfg         = NULL,            /* no dead time */
+    .gtior_setting.gtior = 0U,
+};
+
+static const timer_cfg_t g_pwm_cfg =
+{
+    .mode              = TIMER_MODE_ONE_SHOT_PULSE,
+    .period_counts     = PWM_PERIOD_COUNTS,
+    .duty_cycle_counts = PWM_BASE_OFFSET,    /* placeholder; edges set below */
+    .source_div        = TIMER_SOURCE_DIV_1, /* PCLKD / 1 */
+    .channel           = 6,
+    .cycle_end_ipl     = BSP_IRQ_DISABLED,
+    .cycle_end_irq     = FSP_INVALID_VECTOR,
+    .p_callback        = NULL,
+    .p_context         = NULL,
+    .p_extend          = &g_pwm_ext,
+};
+
+/* ------------------------------------------------------------------------- *
+ * PWM-to-DC output on P500 = GTIOC11A (GPT channel 11), logic analyzer CH0.
+ *
+ * 1 kHz PWM whose duty ramps 0% -> 100% in 0.1% steps, one step per period, then
+ * wraps. Fed to an RC low-pass it produces a rising DC ramp (a PWM DAC). The
+ * per-period step is done in the GPT11 cycle-end (overflow) interrupt so it is
+ * exactly one jump per wave, independent of the main loop.
+ *
+ *   PCLKD = 20 MHz -> period 20000 counts = 1 kHz.
+ *   0.1% of 20000 = 20 counts per step; 0..20000 = 0..100%.
+ * ------------------------------------------------------------------------- */
+#define DAC_PERIOD_COUNTS    (20000U)  /* 20 MHz / 20000 = 1 kHz */
+#define DAC_STEP_COUNTS      (20U)     /* 0.1% of the period     */
+
+static gpt_instance_ctrl_t g_dac_ctrl;
+static volatile uint32_t   g_dac_duty = 0U;
+
+void pwm_dac_overflow_cb(timer_callback_args_t * p_args);
+
+static const gpt_extended_cfg_t g_dac_ext =
+{
+    .gtioca            = { .output_enabled = true,  .stop_level = GPT_PIN_LEVEL_LOW },
+    .gtiocb            = { .output_enabled = false, .stop_level = GPT_PIN_LEVEL_LOW },
+    .start_source      = GPT_SOURCE_NONE,
+    .stop_source       = GPT_SOURCE_NONE,
+    .clear_source      = GPT_SOURCE_NONE,
+    .capture_a_source  = GPT_SOURCE_NONE,
+    .capture_b_source  = GPT_SOURCE_NONE,
+    .count_up_source   = GPT_SOURCE_NONE,
+    .count_down_source = GPT_SOURCE_NONE,
+    .capture_filter_gtioca = GPT_CAPTURE_FILTER_NONE,
+    .capture_filter_gtiocb = GPT_CAPTURE_FILTER_NONE,
+    .capture_a_ipl     = BSP_IRQ_DISABLED,
+    .capture_b_ipl     = BSP_IRQ_DISABLED,
+    .capture_a_irq     = FSP_INVALID_VECTOR,
+    .capture_b_irq     = FSP_INVALID_VECTOR,
+    .p_pwm_cfg         = NULL,
+    .gtior_setting.gtior = 0U,
+};
+
+static const timer_cfg_t g_dac_cfg =
+{
+    .mode              = TIMER_MODE_PWM,             /* saw-wave, duty = GTCCRA/period */
+    .period_counts     = DAC_PERIOD_COUNTS,
+    .duty_cycle_counts = 0U,                         /* start at 0% */
+    .source_div        = TIMER_SOURCE_DIV_1,
+    .channel           = 11,
+    .cycle_end_ipl     = (12),                       /* overflow interrupt enabled */
+    .cycle_end_irq     = VECTOR_NUMBER_GPT11_COUNTER_OVERFLOW,
+    .p_callback        = pwm_dac_overflow_cb,
+    .p_context         = NULL,
+    .p_extend          = &g_dac_ext,
+};
+
+/* Footswitch debounce, Temp_OS and Sounder mirroring run on this 1 kHz tick. */
+static void footswitch_tick(void);
+static void temp_os_tick(void);
+static void sounder_tick(void);
+
+/* Fires once per 1 kHz period: bump the PWM-DAC duty by 0.1% (wrapping after
+ * 100%) and run one footswitch debounce step. */
+void pwm_dac_overflow_cb(timer_callback_args_t * p_args)
+{
+    (void) p_args;
+    g_dac_duty += DAC_STEP_COUNTS;
+    if (g_dac_duty > DAC_PERIOD_COUNTS)
+    {
+        g_dac_duty = 0U;
+    }
+    R_GPT_DutyCycleSet(&g_dac_ctrl, g_dac_duty, GPT_IO_PIN_GTIOCA);
+    footswitch_tick();
+    temp_os_tick();
+    sounder_tick();
+}
+
+/* ------------------------------------------------------------------------- *
+ * Footswitch -> Pi forwarding with debounce: P410 (low = depressed) -> P207.
+ *
+ * Polled and debounced inside the 1 kHz PWM-DAC ISR, so no separate timer or
+ * external interrupt is needed. A change is forwarded to Pi_Footswitch only
+ * after the input holds the new level for FS_DEBOUNCE_TICKS consecutive 1 ms
+ * samples, which rejects mechanical switch bounce. Straight-mirror polarity:
+ * pressed (P410 low) -> P207 low.
+ * ------------------------------------------------------------------------- */
+#define FS_DEBOUNCE_TICKS  (20U)    /* 20 * 1 ms = 20 ms stable before accepting */
+
+static bsp_io_level_t g_fs_state;   /* current debounced level (== P207) */
+static uint8_t        g_fs_count;   /* consecutive samples at the new level */
+
+/* Establish the initial debounced state from the live pin. Call before the
+ * 1 kHz ISR starts running. */
+static void footswitch_init(void)
+{
+    R_IOPORT_PinRead(&g_ioport_ctrl, FOOTSWITCH, &g_fs_state);
+    R_IOPORT_PinWrite(&g_ioport_ctrl, PI_FOOTSWITCH, g_fs_state);
+    g_fs_count = 0U;
+}
+
+static void footswitch_tick(void)
+{
+    bsp_io_level_t raw;
+    R_IOPORT_PinRead(&g_ioport_ctrl, FOOTSWITCH, &raw);
+    if (raw == g_fs_state)
+    {
+        g_fs_count = 0U;                 /* steady; nothing pending */
+    }
+    else if (++g_fs_count >= FS_DEBOUNCE_TICKS)
+    {
+        g_fs_state = raw;                /* new level held long enough -> accept */
+        g_fs_count = 0U;
+        R_IOPORT_PinWrite(&g_ioport_ctrl, PI_FOOTSWITCH, raw);
+    }
+}
+
+/* ------------------------------------------------------------------------- *
+ * LM75BD temperature sensor over I2C, and Temp_OS -> Pi forwarding.
+ *
+ * The LM75BD sits on IIC channel 1 (SCL1_A = P205, SDA1_A = P206) at 7-bit
+ * address 0x48 (A2:A0 all tied to GND -> base address 1001_000). Its OS
+ * (over-temperature shutdown) output is open-drain, wired to Temp_OS = P409 and
+ * mirrored to Pi_Temp_OS = P112 (LA CH12). OS defaults to active-LOW comparator
+ * mode, so the cool/idle level is HIGH.
+ *
+ * We program the sensor at boot: comparator mode, active-low, 1-fault queue, and
+ * a low Tos/Thyst pair so the OS trips at a touchable temperature (easy to
+ * demonstrate). The temperature is read periodically from the main loop; the
+ * OS->P112 mirror runs on the 1 kHz tick (clean comparator output -> no
+ * debounce needed, just a straight mirror like the footswitch).
+ * ------------------------------------------------------------------------- */
+#define LM75_ADDR            (0x48U)  /* 1001 A2 A1 A0, all address pins to GND */
+
+/* Register pointer bytes. */
+#define LM75_REG_TEMP        (0x00U)
+#define LM75_REG_CONF        (0x01U)
+#define LM75_REG_THYST       (0x02U)
+#define LM75_REG_TOS         (0x03U)
+
+/* Configuration byte: B0 shutdown=0, B1 comp/int=0 (comparator), B2 OS_POL=0
+ * (active low), B3:B4 fault queue=00 (1 fault). 0x00 = our intended setup. */
+#define LM75_CONF_VALUE      (0x00U)
+
+/* Tos/Thyst are 9-bit two's-complement, 0.5 C/LSB, left-justified in 16 bits
+ * (value << 7). Pick low set-points so a finger trips the OS for the demo. */
+#define LM75_DEGC_TO_REG(c)  ((uint16_t) ((((int16_t) ((c) * 2)) & 0x1FF) << 7))
+#define LM75_TOS_DEGC        (30)     /* OS asserts (low) above 30 C */
+#define LM75_THYST_DEGC      (29)     /* OS releases (high) below 29 C; 1 C hyst */
+
+static iic_master_instance_ctrl_t g_lm75_ctrl;
+
+static const iic_master_extended_cfg_t g_lm75_ext =
+{
+    .timeout_mode    = IIC_MASTER_TIMEOUT_MODE_SHORT,
+    .timeout_scl_low = IIC_MASTER_TIMEOUT_SCL_LOW_ENABLED,
+    /* 100 kHz from IICphi = PCLKB/2 = 5 MHz: rate ~= 5MHz/((BRH+1)+(BRL+1)).
+     * BRH=23, BRL=25 -> ~100 kHz, low period > high (I2C-spec compliant). */
+    .clock_settings  = { .cks_value = 1U, .brh_value = 23U, .brl_value = 25U },
+};
+
+void lm75_i2c_callback(i2c_master_callback_args_t * p_args);
+
+static const i2c_master_cfg_t g_lm75_cfg =
+{
+    .channel     = 1,
+    .rate        = I2C_MASTER_RATE_STANDARD,   /* 100 kHz */
+    .slave       = LM75_ADDR,
+    .addr_mode   = I2C_MASTER_ADDR_MODE_7BIT,
+    .ipl         = 12,
+    .rxi_irq     = VECTOR_NUMBER_IIC1_RXI,
+    .txi_irq     = VECTOR_NUMBER_IIC1_TXI,
+    .tei_irq     = VECTOR_NUMBER_IIC1_TEI,
+    .eri_irq     = VECTOR_NUMBER_IIC1_ERI,
+    .p_transfer_tx = NULL,
+    .p_transfer_rx = NULL,
+    .p_callback  = lm75_i2c_callback,
+    .p_context   = NULL,
+    .p_extend    = &g_lm75_ext,
+};
+
+/* I2C completion handshake: the driver is non-blocking, so each transfer is
+ * followed by a spin on g_i2c_done (set in the callback). */
+static volatile bool               g_i2c_done  = false;
+static volatile i2c_master_event_t g_i2c_event = I2C_MASTER_EVENT_ABORTED;
+
+/* Debug snapshots, readable over J-Link to confirm the link works. */
+volatile int16_t  g_lm75_temp_c10  = 0;        /* temperature in 0.1 C units   */
+volatile uint16_t g_lm75_temp_raw  = 0;        /* raw 16-bit Temp register      */
+volatile uint8_t  g_lm75_conf_rb   = 0xFFU;    /* Conf register read back       */
+volatile uint16_t g_lm75_tos_rb    = 0xFFFFU;  /* Tos register read back        */
+volatile int32_t  g_lm75_err       = 0;        /* last fsp_err_t (0 = OK)        */
+
+void lm75_i2c_callback(i2c_master_callback_args_t * p_args)
+{
+    g_i2c_event = p_args->event;
+    g_i2c_done  = true;
+}
+
+/* Block until the in-flight transfer finishes; return false on abort/NACK. */
+static bool lm75_wait(void)
+{
+    while (!g_i2c_done)
+    {
+        /* spin; transfer is driven by the IIC1 interrupts */
+    }
+    return (I2C_MASTER_EVENT_ABORTED != g_i2c_event);
+}
+
+/* Write a register pointer + payload bytes (payload may be 0 length). */
+static bool lm75_write(const uint8_t * p_bytes, uint32_t len)
+{
+    g_i2c_done = false;
+    if (FSP_SUCCESS != R_IIC_MASTER_Write(&g_lm75_ctrl, (uint8_t *) p_bytes, len, false))
+    {
+        return false;
+    }
+    return lm75_wait();
+}
+
+/* Set the register pointer (restart) then read len bytes into buf. */
+static bool lm75_read_reg(uint8_t reg, uint8_t * buf, uint32_t len)
+{
+    g_i2c_done = false;
+    if (FSP_SUCCESS != R_IIC_MASTER_Write(&g_lm75_ctrl, &reg, 1U, true)) /* restart */
+    {
+        return false;
+    }
+    if (!lm75_wait())
+    {
+        return false;
+    }
+    g_i2c_done = false;
+    if (FSP_SUCCESS != R_IIC_MASTER_Read(&g_lm75_ctrl, buf, len, false))
+    {
+        return false;
+    }
+    return lm75_wait();
+}
+
+/* Program the OS output behaviour and trip points. Returns true on success. */
+static bool lm75_configure(void)
+{
+    uint8_t conf[2]  = { LM75_REG_CONF, LM75_CONF_VALUE };
+    uint16_t tos     = LM75_DEGC_TO_REG(LM75_TOS_DEGC);
+    uint16_t thyst   = LM75_DEGC_TO_REG(LM75_THYST_DEGC);
+    uint8_t tos_b[3]   = { LM75_REG_TOS,   (uint8_t) (tos   >> 8), (uint8_t) (tos   & 0xFFU) };
+    uint8_t thyst_b[3] = { LM75_REG_THYST, (uint8_t) (thyst >> 8), (uint8_t) (thyst & 0xFFU) };
+
+    bool ok = lm75_write(conf, sizeof(conf));
+    ok = ok && lm75_write(tos_b, sizeof(tos_b));
+    ok = ok && lm75_write(thyst_b, sizeof(thyst_b));
+
+    /* Read back Conf and Tos so the configuration can be verified over J-Link. */
+    uint8_t rb1 = 0xFFU;
+    if (ok && lm75_read_reg(LM75_REG_CONF, &rb1, 1U))
+    {
+        g_lm75_conf_rb = rb1;
+    }
+    uint8_t rb2[2] = { 0xFFU, 0xFFU };
+    if (ok && lm75_read_reg(LM75_REG_TOS, rb2, 2U))
+    {
+        g_lm75_tos_rb = (uint16_t) ((rb2[0] << 8) | rb2[1]);
+    }
+    return ok;
+}
+
+/* Read the Temp register and update the debug snapshots. */
+static void lm75_read_temperature(void)
+{
+    uint8_t t[2];
+    if (lm75_read_reg(LM75_REG_TEMP, t, 2U))
+    {
+        uint16_t raw = (uint16_t) ((t[0] << 8) | t[1]);
+        g_lm75_temp_raw = raw;
+        /* 11-bit left-justified two's complement, 0.125 C/LSB. Scale to 0.1 C:
+         * (raw >> 5) * 0.125 = (raw >> 5) * 125 / 1000 -> *1.25 then /10. */
+        int16_t counts = (int16_t) ((int16_t) raw >> 5); /* signed, 0.125 C units */
+        g_lm75_temp_c10 = (int16_t) ((counts * 125) / 100);
+    }
+}
+
+/* Debug snapshots of the mirror (readable over J-Link; RAM is reliable). */
+volatile uint8_t g_temp_os_in  = 0xFFU;  /* last level read from P409 (Temp_OS) */
+volatile uint8_t g_temp_os_out = 0xFFU;  /* last level written to P112           */
+
+/* Straight-mirror the LM75 OS output (P409) onto Pi_Temp_OS (P112). The OS is a
+ * clean comparator output with built-in hysteresis, so no debounce is needed. */
+static void temp_os_tick(void)
+{
+    bsp_io_level_t os;
+    R_IOPORT_PinRead(&g_ioport_ctrl, TEMP_OS, &os);
+    R_IOPORT_PinWrite(&g_ioport_ctrl, PI_TEMP_OS, os);
+    g_temp_os_in  = (uint8_t) os;
+    g_temp_os_out = (uint8_t) os;
+}
+
+/* ------------------------------------------------------------------------- *
+ * PiSounder -> Sounder forwarding: P101 (from the Raspberry Pi) -> P407 (buzzer).
+ *
+ * The Pi commands the sounder on PiSounder (P101, LA CH10); we straight-mirror
+ * that level onto the Sounder output (P407, drives the buzzer) on the 1 kHz
+ * tick. No debounce -- the Pi's command line is clean and added latency on an
+ * audible enable is undesirable. Polarity is a straight copy (the Pi defines
+ * the active level).
+ *
+ * NOTE: this forwards a LEVEL/ENABLE -- correct for an active (self-oscillating)
+ * buzzer or a simple on/off enable. A 1 kHz poll cannot reproduce an audio-rate
+ * tone, so if the Pi instead drives a waveform for a passive buzzer this needs a
+ * different scheme (e.g. gate a GPT-generated tone on P407 with the P101 enable).
+ * ------------------------------------------------------------------------- */
+volatile uint8_t g_sounder = 0xFFU;   /* last level mirrored P101 -> P407 */
+
+static void sounder_tick(void)
+{
+    bsp_io_level_t s;
+    R_IOPORT_PinRead(&g_ioport_ctrl, PI_SOUNDER, &s);
+    R_IOPORT_PinWrite(&g_ioport_ctrl, SOUNDER, s);
+    g_sounder = (uint8_t) s;
+}
+
+/* Set both outputs to the same duty; LH at phase 0, RH at phase 180 deg. */
+static void pwm_set_duty(uint32_t pct)
+{
+    if (pct > PWM_MAX_DUTY_PCT)
+    {
+        pct = PWM_MAX_DUTY_PCT;
+    }
+    uint32_t d = PWM_DUTY_COUNTS(pct);
+
+    /* LH (GTIOC6B): pulse [BASE, BASE + d]. */
+    R_GPT_DutyCycleSet(&g_pwm_ctrl, PWM_BASE_OFFSET,     GPT_IO_PIN_GTIOCB | GPT_LEADING);
+    R_GPT_DutyCycleSet(&g_pwm_ctrl, PWM_BASE_OFFSET + d, GPT_IO_PIN_GTIOCB | GPT_TRAILING);
+
+    /* RH (GTIOC6A): same width, shifted half a period. */
+    R_GPT_DutyCycleSet(&g_pwm_ctrl, PWM_BASE_OFFSET + PWM_PHASE_OFFSET,     GPT_IO_PIN_GTIOCA | GPT_LEADING);
+    R_GPT_DutyCycleSet(&g_pwm_ctrl, PWM_BASE_OFFSET + PWM_PHASE_OFFSET + d, GPT_IO_PIN_GTIOCA | GPT_TRAILING);
+}
+
+int main(void)
+{
+    /* Apply pin muxing (P400/P401 -> GTIOC6, P106 -> output). */
+    R_IOPORT_Open(&g_ioport_ctrl, &g_bsp_pin_cfg);
+
+    R_GPT_Open(&g_pwm_ctrl, &g_pwm_cfg);
+    pwm_set_duty(10U);              /* initial duty before the timer runs */
+    R_GPT_Start(&g_pwm_ctrl);
+
+    /* Footswitch debounce baseline must be set before the 1 kHz ISR starts. */
+    footswitch_init();
+
+    /* LM75BD over I2C (IIC ch1, P205/P206): open the bus and program the OS
+     * output (comparator mode, active low) and trip points. Mirror P409->P112
+     * baseline before the 1 kHz ISR starts. */
+    g_lm75_err = (int32_t) R_IIC_MASTER_Open(&g_lm75_ctrl, &g_lm75_cfg);
+    if (FSP_SUCCESS == g_lm75_err)
+    {
+        (void) lm75_configure();
+    }
+    temp_os_tick();
+
+    /* PWM-to-DC ramp on P500 (GPT11). Its 1 kHz overflow ISR self-steps the DAC
+     * duty, debounces + forwards the footswitch (P410 -> P207) and mirrors the
+     * LM75 OS output (P409 -> P112). */
+    R_GPT_Open(&g_dac_ctrl, &g_dac_cfg);
+    R_GPT_Start(&g_dac_ctrl);
+
+    /* Sweep the shared duty 10/20/30/40% for testing; P106 toggles each step.
+     * Read the LM75 temperature roughly every 500 ms (one read per 50 steps). */
+    static const uint32_t duty_pct[] = { 10U, 20U, 30U, 40U };
+    uint32_t i = 0U;
+    uint32_t temp_div = 0U;
+    while (1)
+    {
+        pwm_set_duty(duty_pct[i]);
+        R_IOPORT_PinWrite(&g_ioport_ctrl, FAULT_LED,
+                          (i & 1U) ? BSP_IO_LEVEL_HIGH : BSP_IO_LEVEL_LOW);
+        R_BSP_SoftwareDelay(PWM_STEP_MS, BSP_DELAY_UNITS_MILLISECONDS);
+        i = (i + 1U) & 3U;
+
+        if ((FSP_SUCCESS == g_lm75_err) && (++temp_div >= 50U))
+        {
+            temp_div = 0U;
+            lm75_read_temperature();
+        }
+    }
+
+    return 0;
+}

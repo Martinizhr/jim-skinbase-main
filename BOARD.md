@@ -1,0 +1,137 @@
+# BOARD.md — custom R7FA6T1AD3CFM board wiring
+
+Physical pin map for the custom board (RA6T1, **LQFP-64** package, part
+R7FA6T1AD3CFM#AA0). This tracks what each MCU pin is connected to and how it is
+probed. Update this as more of the board is brought up.
+
+MCU facts: Cortex-M4F, 512 KB flash @ 0x0, 64 KB SRAM @ 0x1FFE0000, core clock
+20 MHz (internal HOCO). See `CLAUDE.md` for build/flash details.
+
+## Signal connections
+
+| Signal | MCU pin | LQFP-64 pin | Peripheral / function | Logic-analyzer ch | Notes |
+|--------|---------|-------------|-----------------------|-------------------|-------|
+| Fault light (LED) | P106 | 42 | GPIO output | CH1 | Active-high LED; used as blink/heartbeat |
+| **RH** | **P400** | 1 | **GTIOC6A** (GPT ch6) | **CH14** | Phase-shifted PWM, lags LH by 180°; 5 V-tolerant |
+| **LH** | **P401** | 2 | **GTIOC6B** (GPT ch6) | **CH15** | Phase-shifted PWM (same duty as RH); 5 V-tolerant |
+| **PWM-DAC** | **P500** | 49 | **GTIOC11A** (GPT ch11) | **CH0** | 1 kHz PWM → RC low-pass = DC; duty ramps 0→100% |
+| **Footswitch** | **P410** | 13 | GPIO input (polled, debounced) | (drive via LA PWM1 for test) | **Low = depressed**; internal pull-up; 5 V-tolerant |
+| **Pi_Footswitch** | **P207** | 21 | GPIO output | **CH13** | To Raspberry Pi; mirrors the footswitch state |
+| **I2C SCL** | **P205** | 23 | **SCL1_A** (IIC ch1) | — | LM75BD clock; 100 kHz; 5 V-tolerant (middle drive) |
+| **I2C SDA** | **P206** | 22 | **SDA1_A** (IIC ch1) | — | LM75BD data; needs bus pull-ups; 5 V-tolerant |
+| **Temp_OS** | **P409** | 14 | GPIO input | — | LM75BD OS (overtemp) open-drain; **active-low**; pull-up; 5 V-tolerant |
+| **Pi_Temp_OS** | **P112** | 37 | GPIO output | **CH12** | To Raspberry Pi; mirrors Temp_OS (P409) |
+| **PiSounder** | **P101** | 47 | GPIO input | **CH10** | Sounder command from Raspberry Pi; drive via LA **PWM2** for test |
+| **Sounder** | **P407** | 16 | GPIO output | — | Drives the buzzer; mirrors PiSounder (P101); idle low; 5 V-tolerant |
+| SWDIO | P108 | 33 | SWD data (TMS/SWDIO) | — | J-Link debug |
+| SWCLK | P300 | 32 | SWD clock (TCK/SWCLK) | — | J-Link debug |
+| VTref | VCC | — | 3.3 V | — | J-Link senses target voltage here |
+
+## Logic analyzer — Kingst LA1016
+
+Channel assignments currently in use (see `KINGST_LA1016_LOGIC_ANALYZER_USAGE.md` for capture how-to):
+
+| LA channel | Probes | Signal |
+|------------|--------|--------|
+| CH0  | P500 | PWM-DAC (GTIOC11A) |
+| CH1  | P106 | Fault LED |
+| CH10 | P101 | PiSounder (input from Pi; drive via PWM2 to test) |
+| CH12 | P112 | Pi_Temp_OS (output to Pi) |
+| CH13 | P207 | Pi_Footswitch (output to Pi) |
+| CH14 | P400 | RH (GTIOC6A) |
+| CH15 | P401 | LH (GTIOC6B) |
+
+The footswitch **input** (P410) has no capture channel; for testing, jumper the
+LA's **PWM1** output to P410. Drive it as:
+- **Released (idle):** PWM1 `enabled=on`, `output_duty_cycle=100` → constant HIGH.
+  Keep PWM1 here by default so the footswitch doesn't read depressed all the time.
+  (When PWM1 is `enabled=off` it drives P410 **low**, i.e. reads as pressed.)
+- **Pressed:** PWM1 `enabled=off` (or a low duty) → P410 low.
+
+Note: a `sigrok-cli` capture reinitializes the device and **stops PWM1**, so you
+cannot drive PWM1 and capture at the same time — verify forwarding with a scope,
+with the real footswitch while capturing CH13, or by reading P410/P207 over
+J-Link (`PIDR 0x40040086` bit10 = P410, `PODR 0x40040040` bit7 = P207).
+
+> History: the RH/LH pair was initially probed on CH6/CH7 by mistake — the
+> correct wiring is **RH=CH14, LH=CH15**.
+
+## Functional blocks brought up
+
+- **Fault LED (P106)** — GPIO blink. Validated 5.00 Hz / 50% on the LA.
+- **Phase-shifted PWM (GPT channel 6 → P400/P401)** — two interleaved pulses
+  that share one duty, with RH delayed 180° from LH (NOT complementary):
+  - 500 kHz (PCLKD 20 MHz, 40-count full cycle).
+  - LH (GTIOC6B) pulse at phase 0; RH (GTIOC6A) the same-width pulse half a
+    period later (20-count offset).
+  - GPT **one-shot pulse mode** (saw-wave) — lets each output's leading/trailing
+    edge be placed independently (LH = GTCCRE/F, RH = GTCCRC/D).
+  - Duty shared and adjustable; sweeps 10/20/30/40% for testing. **Hard cap 45%**
+    (`PWM_MAX_DUTY_PCT`): at ≥50% the two same-duty pulses would overlap. No dead
+    time needed because they never overlap below 50%.
+  - Validated on the LA: 500 kHz, RH duty == LH duty, 0% overlap, RH lags LH by
+    ~180°, clean 10/20/30/40% plateaus.
+- **PWM-to-DC / PWM DAC (GPT channel 11 → P500)** — 1 kHz saw-wave PWM whose duty
+  ramps 0% → 100% in 0.1% steps, one step per period (then wraps), via the GPT11
+  counter-overflow interrupt. Feed P500 through an RC low-pass to get a rising DC
+  ramp (~1 s sweep). Validated on the LA: 1000 Hz, linear duty ramp 0→100% then
+  reset. NVIC IRQ0 = GPT11 overflow.
+- **Footswitch → Pi forwarding (P410 → P207)** — the footswitch input (P410,
+  active-low) is mirrored onto Pi_Footswitch (P207) with **debounce**. P410 is
+  polled inside the 1 kHz PWM-DAC ISR; a change is forwarded only after the level
+  holds for 20 ms (`FS_DEBOUNCE_TICKS`), rejecting mechanical bounce. Straight-
+  mirror polarity (P410 low/pressed → P207 low). No dedicated interrupt — reuses
+  the GPT11 1 kHz tick. Verified: P207 tracks P410 (released→pressed→released).
+- **LM75BD temperature sensor (I2C ch1, P205/P206) + Temp_OS → Pi (P409 → P112).**
+  The LM75BD is on **IIC channel 1** (SCL1_A=P205, SDA1_A=P206) at 7-bit address
+  **0x48** (A2:A0 all to GND). FSP `r_iic_master` at 100 kHz (interrupt-driven:
+  IIC1 RXI/TXI/TEI/ERI = NVIC slots 1–4). At boot the firmware programs the OS
+  output (Conf=0x00: **comparator mode, OS active-low, 1-fault queue**) and the
+  trip points **Tos=30 °C / Thyst=29 °C** (deliberately low so a finger trips it;
+  change `LM75_TOS_DEGC`/`LM75_THYST_DEGC` in `main.c`). Temperature is read every
+  ~500 ms from the main loop. The OS output (open-drain, **active-low** → idle/cool
+  = HIGH) is wired to **Temp_OS=P409** and **straight-mirrored** (no debounce — it
+  is a clean comparator output with built-in hysteresis) onto **Pi_Temp_OS=P112**
+  (LA CH12) on the 1 kHz tick. Verified over J-Link: Conf/Tos read back exactly,
+  temperature ≈ 27.6 °C (sane), and lowering Tos below ambient asserted the OS so
+  both P409 and P112 went LOW; at Tos=30 °C both are HIGH (released). The LM75BD
+  needs SDA/SCL bus pull-ups; the OS line needs a pull-up too (the firmware also
+  enables the internal pull-up on P409).
+- **PiSounder → Sounder forwarding (P101 → P407).** The Raspberry Pi commands the
+  buzzer on **PiSounder=P101** (LA CH10); the firmware **straight-mirrors** that
+  level onto **Sounder=P407** (drives the buzzer) on the 1 kHz tick — no debounce
+  (the command line is clean and latency on an audible enable is undesirable).
+  This forwards a **level/enable**, which is correct for the **active
+  (self-oscillating) buzzer** on this board. (A 1 kHz poll can't reproduce an
+  audio-rate tone, so a *passive* buzzer driven by a Pi waveform would need a
+  different scheme — e.g. gate a GPT tone on P407 with the P101 enable.) Test
+  without the Pi by jumpering the LA's **PWM2** to P101: `enabled=on,
+  output_duty_cycle=100` = DC high = sounder ON; `enabled=off` = low = silent.
+  Verified: PWM2 high → `g_sounder`=1, P407 high, **buzzer sounds** (steady tone,
+  confirmed by ear); PWM2 off → `g_sounder`=0, P407 low, silent. P101 has no
+  internal pull-down, so it must always be driven (Pi or PWM2).
+
+## RA6T1 pin facts worth remembering
+
+- GPT GTIOC pins use PSEL `00011b` → FSP `IOPORT_PERIPHERAL_GPT1`.
+- IIC (I2C) pins use PSEL `00111b` → FSP `IOPORT_PERIPHERAL_IIC`. SCL1_A/SDA1_A
+  (P205/P206) require **middle drive** (`IOPORT_CFG_DRIVE_MID`) per the DS.
+- 5 V-tolerant pins include P205, P206, **P400, P401**, P407–P415, P708.
+- Other functions multiplexed on the pins we use (for future reference):
+  - P400: AGTIO1, GTIOC6A, SCK4, SCL0_A, ADTRG1
+  - P401: GTETRGA, GTIOC6B, CTX0, CTS4_RTS4, SDA0_A
+  - P106: KR06, AGTOB0, GTIOC8B, SCK8, SSLA3_A
+  - P500: AGTOA0, GTIU, GTIOC11A, AN016, IVREF0
+  - P410: IRQ5, AGTOB1, GTOVLO, GTIOC9B, RXD0/MISO0, SCK3 (5 V-tolerant)
+  - P207: plain GPIO (no peripheral multiplexing)
+  - P205: CLKOUT, IRQ1, AGTO1, GTIV, GTIOC4A, TXD4/MOSI4, SCL1_A (IIC ch1)
+  - P206: IRQ0, GTIU, RXD4/MISO4, SDA1_A (IIC ch1)
+  - P409: IRQ6, GTOWUP, GTIOC10A (used as plain GPIO input for Temp_OS)
+  - P112: VCOUT, SCK9, RSPCKB (used as plain GPIO output for Pi_Temp_OS)
+  - P101: IRQ1/KR01, AGTEE0, GTETRGB, GTIOC5A, TXD0/MOSI0, SDA1_B (plain GPIO in)
+  - P407: AGTIO0, CTS4_RTS4, SDA0_B, ADTRG0 (plain GPIO out; 5 V tolerant)
+- **Reading pin levels over J-Link:** PODR (output data) = port base + 0x02,
+  PIDR (input data) = port base + 0x04 (port stride 0x20; PORT0 @ 0x40040000, so
+  PORT4 @ 0x40040080). PIDR reads over a *running* J-Link have been unreliable
+  here (output ports read back 0). Prefer reading a firmware RAM mirror variable
+  (e.g. `g_temp_os_in`/`g_temp_os_out`, `g_lm75_*`) for ground truth.

@@ -1,0 +1,32 @@
+{
+  "build": {
+    "cpu": "cortex-m4",
+    "f_cpu": "20000000L",
+    "mcu": "ra6t1",
+    "variant": "CUSTOM_RA6T1",
+    "extra_flags": [
+      "-DARDUINO_ARCH_RENESAS",
+      "-D_RENESAS_RA_"
+    ]
+  },
+  "debug": {
+    "jlink_device": "R7FA6T1AD",
+    "svd_path": "R7FA6T1AD.svd"
+  },
+  "frameworks": [
+    "fsp",
+    "cmsis"
+  ],
+  "name": "Custom R7FA6T1AD3CFM Board (RA6T1)",
+  "upload": {
+    "maximum_ram_size": 65536,
+    "maximum_size": 524288,
+    "protocol": "jlink",
+    "protocols": [
+      "jlink"
+    ],
+    "offset_address": "0x0"
+  },
+  "url": "https://www.renesas.com/en/products/microcontrollers-microprocessors/ra-cortex-m-mcus/ra6t1-120mhz-arm-cortex-m4-motor-control",
+  "vendor": "Custom"
+}

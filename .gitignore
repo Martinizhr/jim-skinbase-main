@@ -1,0 +1,10 @@
+# PlatformIO build output
+.pio/
+
+# JetBrains / CLion IDE files
+.idea/
+
+# Editor / OS cruft
+*.swp
+*~
+.DS_Store

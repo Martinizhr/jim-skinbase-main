@@ -1,0 +1,273 @@
+# CLAUDE.md — custom RA6T1 board (jim-skinbase)
+
+Guidance for working in this repo. Read this before touching the build, the FSP
+variant, or flashing. See `README.md` for the user-facing summary.
+
+## What this is
+
+PlatformIO + Renesas FSP firmware for a **custom board built around the
+R7FA6T1AD3CFM#AA0** (RA6T1 group, Cortex-M4F). Current app: blink the **fault
+light on P106** (`src/main.c`). It boots directly from the application — there
+is **no bootloader**.
+
+**Status:** builds clean, flashes over J-Link. Brought up and LA-validated so far:
+P106 fault-LED blink (5.00 Hz/50%), and a **500 kHz PWM pair on GPT ch6 →
+P400 (RH) / P401 (LH)**. Current mode: **two same-duty pulses 180° out of phase**
+(RH lags LH by half a period), duty adjustable 10–40% (hard cap 45%, no dead
+time). Earlier it was complementary-with-dead-time — see the GPT gotcha for both
+recipes. Also a **PWM-to-DC (PWM DAC) on P500 = GPT ch11 → CH0**: 1 kHz, duty
+ramps 0→100% in 0.1%/period steps via the GPT11 overflow interrupt. And
+**Footswitch forwarding: P410 (low=pressed) → P207 (Pi_Footswitch, CH13)**,
+polled + 20 ms-debounced inside that same 1 kHz GPT11 ISR (straight mirror). And
+an **LM75BD temperature sensor over I2C** (IIC ch1: SCL1_A=P205, SDA1_A=P206,
+addr 0x48, 100 kHz, `r_iic_master`): the firmware programs its OS output
+(comparator/active-low) + trip points (Tos=30 °C/Thyst=29 °C) and reads temp every
+~500 ms; the OS line **Temp_OS=P409 is straight-mirrored → P112 (Pi_Temp_OS, CH12)**
+on the 1 kHz tick. And **PiSounder forwarding: P101 (sounder cmd from the Pi,
+CH10) → P407 (Sounder, buzzer)**, a straight level mirror on that same 1 kHz tick
+(active buzzer; LA-verified by ear via PWM2).
+Companion docs:
+`BOARD.md` (pin map / wiring — keep current),
+`README.md` (user-facing summary), `KINGST_LA1016_LOGIC_ANALYZER_USAGE.md` (logic-analyzer how-to),
+`docs/` (all datasheets + User's Manuals: RA6T1 DS/UM, LM75B).
+
+Device facts (confirmed from the RA6T1 datasheet Table 1.12 + User's Manual
+R01UH0897 Table 14.2):
+- Code flash 512 KB @ `0x00000000`
+- **SRAM 64 KB @ `0x1FFE0000`** (NOT 0x20000000 — this is the RA6M1-era layout)
+- Data flash 8 KB @ `0x40100000`
+- Cortex-M4F, 112 vector-table entries (16 core + 96 IRQ)
+- HOCO options 16/18/20 MHz; `BSP_CFG_MCU_PART_SERIES = 6`; package FM = LQFP-64
+
+## Build / flash
+
+```
+pio run                       # -> .pio/build/custom_ra6t1/firmware.{elf,bin}
+pio run -t clean && pio run   # ALWAYS do this after editing a variant/framework
+                              # file — header-only changes are otherwise silently
+                              # ignored (cached archive). See gotchas.
+```
+
+**Flashing: use the manual J-Link recipe below, not `pio run -t upload`.**
+The probe is a SEGGER J-Link (SWD). System `JLinkExe` is required (installed at
+/usr/bin/JLinkExe). The inline script below is canonical (session copies under
+`/tmp/claude-*` are ephemeral). Reliable sequence:
+
+```
+JLinkExe -device R7FA6T1AD -if SWD -speed 1000 -NoGui 1 -CommanderScript <script>
+# script:
+si SWD
+speed 1000
+connect
+halt
+loadbin <abs path>/.pio/build/custom_ra6t1/firmware.bin, 0x0
+verifybin <abs path>/.pio/build/custom_ra6t1/firmware.bin, 0x0
+r
+g
+qc
+```
+Expect: `Programming flash ... O.K.` and `Verify successful.`
+SWD wiring: **SWDIO→P108, SWCLK→P300, GND, VTref→3V3** (J-Link reports
+`VTref=3.3xxV` when wired right).
+
+## Where the board support lives (3 pieces, 2 outside the repo)
+
+1. `boards/custom_ra6t1.json` — in repo. Board def (`ra6t1`, Cortex-M4,
+   512K/64K, fsp, jlink, `f_cpu=20000000`).
+2. FSP variant **`CUSTOM_RA6T1`** at
+   `~/.platformio/packages/framework-renesas-fsp/variants/CUSTOM_RA6T1/`
+   — hand-authored equivalent of a Renesas Smart Configurator (RASC) output.
+3. Builder patches in `~/.platformio/platforms/renesas-ra/builder/`:
+   - `frameworks/fsp.py` — added an `ra6t1` branch (`bsp/mcu/ra6t1` +
+     `sublibs_ra6t1 = ["r_ioport", "r_gpt", "r_iic_master"]`, `_RA_CORE=CM4`).
+     Add more `r_*` modules here (+ their `fsp_cfg` headers) as peripherals grow.
+   - `main.py` — J-Link upload now feeds the `.bin` to `loadbin` (was a `.hex`,
+     which is wrong for `loadbin`).
+
+**Items 2 and 3 are outside the git repo** — they live in the installed
+PlatformIO packages and are lost on platform/framework reinstall or on another
+machine. If a clean build suddenly fails, re-apply them.
+
+## Hard-won lessons / gotchas (don't rediscover these)
+
+- **Framework header changes need a clean rebuild (read this first).** Editing a
+  variant header (e.g. `bsp_clock_cfg.h`, `bsp_mcu_family_cfg.h`) does NOT
+  trigger recompilation of the cached `libFSPFramework.a` — `pio run` relinks the
+  stale archive and your change is silently ignored. Always
+  `pio run -t clean && pio run` after editing any variant/framework file. (This
+  masked a clock change for a while and sent debugging down the wrong path.)
+- **SRAM base is `0x1FFE0000`.** The MINIMA (ra4m1) base used 0x20000000; wrong
+  for RA6T1. Set in the variant's `memory_regions.ld`.
+- **The Arduino `fsp.ld` drops the OFS registers.** The stock variant linker
+  script (copied from MINIMA) does not place `.rom_registers`, because Arduino
+  boards keep OFS in a bootloader. For a no-bootloader image you MUST place them
+  at absolute 0x400 — done in the variant `fsp.ld` (`. = __ROM_Start + 0x400;
+  KEEP(*(.rom_registers*))`). Verify with `xxd -s 0x400 -l 8 firmware.bin`:
+  expect OFS0=`ffffffff`, OFS1=`fffdffff` (HOCO field = 20 MHz).
+- **Archive-pull trap: symbols only referenced weakly get dropped.** Two FSP
+  generated TUs export symbols that nothing references strongly, so the linker
+  never pulls them from the static archive and silent-wrong defaults win:
+  (1) `bsp_rom_registers.c` → OFS/ID-code dropped; (2) `vector_data.c` →
+  `g_vector_table` empty and `g_interrupt_event_link_select` falls back to the
+  weak all-zero default in `bsp_irq.c`, so **no interrupt is ever routed to the
+  NVIC** (symptom: ISR never fires, e.g. the PWM-DAC duty stuck at 0). Fix for
+  both: define them in `tmp_gen_c_files/common_data.c`, which IS linked (main
+  references `g_ioport`). When adding an interrupt, add its slot to the
+  `g_vector_table` / `g_interrupt_event_link_select` initializers there and the
+  `VECTOR_NUMBER_*` macro + ISR prototype in `ra_gen/vector_data.h`, then set the
+  driver's `*_irq` to that `VECTOR_NUMBER_*` and `*_ipl` to a priority. Verify it
+  linked: `xxd -s 0x40 -l 8 firmware.bin` should show the ISR address, not `FFFF`.
+- **Do NOT emit the ID code (OSIS) array.** It links at ~`0x01010018`, which
+  makes `objcopy -O binary` pad `firmware.bin` to ~16 MB and breaks flashing
+  (`Verify failed @ 0x00080000`). Leave the ID code erased/unlocked. A healthy
+  `firmware.bin` is only a few KB.
+- **`pio run -t upload` is noisy/unreliable here.** PlatformIO's J-Link script
+  uses `-autoconnect` + aggressive halt-after-reset that this RA6T1 rejects
+  (`Failed to power up DAP`, `CPU could not be halted`). A plain
+  `connect → halt → loadbin` (J-Link NORMAL reset) works. `pio` reports SUCCESS
+  even when JLink failed to connect — always check JLink's own output.
+- **J-Link speed:** 4000 kHz (default) was flaky; **1000 kHz** is reliable
+  (`debug_speed = 1000` in `platformio.ini`).
+- **`R_BSP_SoftwareDelay` runs ~25% long with the default settings.** Its delay
+  loop actually costs ~5 cycles/iteration here, but FSP assumes
+  `BSP_DELAY_LOOP_CYCLES = 4`, so every software delay is ~1.25× too long
+  (measured on the logic analyzer: 100 ms request → 125 ms, clock-independent).
+  Fixed with `build_flags = -DBSP_DELAY_LOOP_CYCLES=5` in `platformio.ini`
+  (re-measured: 99.95 ms, 5.00 Hz). For timing that must be exact/jitter-free,
+  use a hardware timer (GPT/AGT) instead of software delay. NOTE: this is a
+  delay-loop calibration issue, NOT a clock error — the registers confirm
+  HOCO/SystemCoreClock = 20 MHz as configured.
+- **GPT complementary PWM + dead time (P400/P401 = GTIOC6A/B).** Stock `r_gpt`
+  gives GTIOCA and GTIOCB the *same* polarity, not complementary. Two ways to get
+  a complementary pair: (a) set a custom `gtior_setting` with GTIOCA=`0x09` /
+  GTIOCB=`0x06` (inverse) — works in saw-wave `TIMER_MODE_PWM` but has no dead
+  time; or (b) **for dead time, use `TIMER_MODE_TRIANGLE_WAVE_SYMMETRIC_PWM`**
+  with `p_pwm_cfg` dead-time counts — the GPT's automatic dead-time function only
+  exists in triangle-wave / saw-wave-one-shot modes (UM §22.3.4), and the
+  hardware then generates the negative (GTIOCB) phase. In that mode: `period_counts
+  = half` the full period (counts up+down), GTIOCA high-time = `(GTPR-GTCCRA)/GTPR`
+  (so duty looks inverted — compute `GTCCRA = GTPR*(100-pct)/100`), set duty with
+  `DutyCycleSet(..., GPT_IO_PIN_GTIOCA)` only (GTCCRB is auto-managed; writing it
+  is prohibited). `r_gpt` is added to the `fsp.py` ra6t1 sublibs. GPT clocks off
+  PCLKD (= 20 MHz); 500 kHz validated on the LA, confirming PCLKD/HOCO is truly
+  20 MHz (independent of the software-delay calibration above).
+- **GPT phase-shifted PWM (two same-duty pulses 180° apart — the CURRENT mode).**
+  P400/P401 are GTIOC6A/B of one channel, so to phase-shift them independently use
+  **`TIMER_MODE_ONE_SHOT_PULSE`** (saw-wave, runs every period, no ISR). It places
+  each output's edges independently: GTIOCA(RH) = `[GTCCRC, GTCCRD]`, GTIOCB(LH) =
+  `[GTCCRE, GTCCRF]`, set via `R_GPT_DutyCycleSet(ctrl, count, GPT_IO_PIN_GTIOCx |
+  GPT_IO_PIN_ONE_SHOT_LEADING_EDGE/TRAILING_EDGE)` (full `period_counts`, not
+  halved). LH pulse `[1, 1+D]`, RH pulse `[1+20, 1+20+D]` (20 = half of 40 = 180°);
+  both width `D` so equal duty. **Gotcha:** in this toggle-based mode the pulse
+  polarity depends on the GTIOR initial level — `stop_level = GPT_PIN_LEVEL_HIGH`
+  makes the `[leading,trailing]` window the HIGH pulse; LOW inverts it (you get
+  100−duty). Keep duty < 50% (capped at 45%) so the two pulses never overlap; no
+  dead time needed. Avoid edge values of 0 or ≥period (DutyCycleSet treats those
+  as 0%/100%), hence the `BASE_OFFSET` of 1.
+- **LA PWM1 and capture are mutually exclusive on the LA1016.** A `sigrok-cli`
+  capture reinitializes the device and stops the PWM1/PWM2 generator, so you
+  cannot drive an input with PWM1 *and* capture on the same Kingst at once. To
+  verify the footswitch forwarding (P410 driven by PWM1 → P207), read P410/P207
+  over J-Link (`PIDR 0x40040086` bit10, `PODR 0x40040040` bit7) while PWM1 runs,
+  or use the real footswitch while capturing CH13, or a scope. P207 mirrors P410.
+- **Footswitch debounce = polling on the 1 kHz tick (not an edge IRQ).** P410 is
+  a plain input (pull-up); it's sampled in the GPT11 1 kHz overflow ISR and only
+  forwarded to P207 after holding a new level for `FS_DEBOUNCE_TICKS` (20) ms,
+  which rejects ms-scale mechanical bounce. An edge interrupt was tried first
+  (P410 = IRQ5, `r_icu`, `IOPORT_CFG_IRQ_ENABLE` → PFS.ISEL, both-edge) but
+  dropped because the ICU digital filter maxes at ~19 µs — far too short to
+  debounce a switch — and polling reuses an existing tick with no extra IRQ. (If
+  you ever want the edge IRQ back: r_icu + a vector slot, see git history.)
+- **Driving/testing P410 with the LA's PWM1:** PWM1 at `output_duty_cycle=100`
+  `enabled=on` = constant HIGH = footswitch released (keep it here by default).
+  PWM1 `enabled=off` drives P410 **low** (not hi-Z) = pressed. Duty 0% is glitchy
+  on this generator — use `enabled=off` for a clean low. The LA can't capture
+  while generating PWM (see LA gotcha), so check forwarding via J-Link: P410 =
+  `PIDR 0x40040086` bit10, P207 = `PODR 0x40040040` bit7.
+- **GPIO mirrors all ride the 1 kHz GPT11 tick.** Footswitch (P410→P207, with
+  20 ms debounce), Temp_OS (P409→P112, straight), and PiSounder (P101→P407,
+  straight) are each polled-and-copied inside `pwm_dac_overflow_cb`. This is a
+  **level mirror** — fine for on/off enables and for the **active** buzzer on
+  P407, but a 1 kHz poll cannot carry an audio-rate **tone**, so a passive buzzer
+  driven by a Pi waveform would need a different scheme (gate a GPT tone on P407
+  with the P101 enable). Test PiSounder with the LA's **PWM2** like PWM1 for the
+  footswitch: `enabled=on, output_duty_cycle=100` = DC high = buzzer ON;
+  `enabled=off` = low = silent. Confirm via the `g_sounder` RAM global (1/0) and
+  by ear. (P101 has no internal pull-down — keep it driven.)
+- **Probe dropping off USB:** the J-Link re-enumerated mid-session
+  (`1366:0101` ↔ `1366:1020`). Re-seat the cable / use a solid USB port. Check
+  with `lsusb | grep -i segger`.
+- **I2C / `r_iic_master` on this board (LM75BD, IIC ch1, P205/P206).** P205=SCL1_A,
+  P206=SDA1_A → **IIC channel 1**, the `_A` pin variant (datasheet pin table:
+  use the *second* of the two pin-number columns for the LQFP-64 package). Pins
+  need `IOPORT_CFG_DRIVE_MID | IOPORT_CFG_PERIPHERAL_PIN | IOPORT_PERIPHERAL_IIC`
+  (PSEL `00111b`). The driver is interrupt-driven and needs **four NVIC slots**
+  (RXI/TXI/TEI/ERI) — added as g_vector_table slots 1–4 in `common_data.c` with
+  `EVENT_IIC1_{RXI,TXI,TEI,ERI}` and the `VECTOR_NUMBER_IIC1_*` macros + ISR
+  prototypes (`iic_master_*_isr`) in `vector_data.h` (same archive-pull rules as
+  every other interrupt here). **Clock divider must be hand-computed** (RASC does
+  it normally): RIIC formula #1 (SCLE=0) is `rate ≈ IICφ/((BRH+1)+(BRH... BRL+1))`,
+  IICφ = PCLKB/2^CKS, **PCLKB = ICLK/2 = 10 MHz** here. For 100 kHz:
+  `cks_value=1` (→5 MHz), `brh_value=23`, `brl_value=25` (BRL>BRH = spec-OK).
+  Driver calls are non-blocking → spin on a `done` flag set in the callback;
+  read a register = `Write(ptr,1,restart=true)` then `Read(buf,n,false)`.
+- **LM75BD register quick-ref (addr 0x48, A2:A0=GND).** Pointer bytes: Temp=0x00
+  (read 2B, 11-bit, 0.125 °C/LSB, `(int16)raw>>5`), Conf=0x01 (1B; B0 shutdown,
+  B1 comp/int, B2 OS_POL active-high, B3:4 fault-queue; **0x00** = comparator +
+  active-low + 1-fault), Thyst=0x02 / Tos=0x03 (2B, 9-bit two's-comp, 0.5 °C/LSB,
+  **left-justified `value<<7`**, e.g. 30 °C → `(30*2)<<7 = 0x1E00`). Defaults are
+  Tos=80/Thyst=75 °C — too high to trip by hand, so the firmware lowers them to
+  30/29 °C for a touch-testable demo. OS is open-drain → needs a pull-up.
+- **Verifying GPIO levels over J-Link is unreliable while the CPU runs** (output
+  ports' PIDR read back 0; an earlier footswitch note even used the EIDR offset by
+  mistake). Correct offsets: **PODR = portbase+0x02, PIDR = portbase+0x04**, port
+  stride 0x20 (PORT4 @ 0x40040080). The dependable method is to have the firmware
+  copy the level into a RAM variable and read *that* (e.g. `g_temp_os_in/out`,
+  `g_lm75_conf_rb`, `g_lm75_tos_rb`, `g_lm75_temp_c10` at their `nm` addresses).
+  Good end-to-end I2C check: temporarily set Tos below ambient → OS asserts → both
+  P409 and the P112 mirror go LOW; restore Tos=30 °C → both HIGH.
+- **Datasheets/UMs live in `docs/`** (checked into the repo): RA6T1 datasheet
+  (R01DS0339), RA6T1 User's Manual (R01UH0897), LM75B datasheet. Put every new
+  part's datasheet there.
+
+## Clock
+
+Conservative default: **ICLK = HOCO @ 20 MHz, no PLL, no external crystal**
+(matches the board's 20 MHz part and always boots). The board does have a 20 MHz
+crystal but it is not currently used. To go to 120 MHz, edit the variant
+`includes/ra_gen/bsp_clock_cfg.h` (PLL ×6 from HOCO) and keep `f_cpu` in sync —
+see `README.md`.
+
+## Verifying behavior
+
+- Build sanity: `arm-none-eabi-objdump -d firmware.elf` — `main` should call
+  `R_IOPORT_Open`, `R_IOPORT_PinWrite(..,0x106,..)` (0x106 = P106), and
+  `R_BSP_SoftwareDelay`. Delay arg is the ms value (e.g. `movs r0,#100`).
+- Hardware: a **KINGST LA1016 logic analyzer** is connected, **LED/P106 on CH1**.
+  Full how-to in `KINGST_LA1016_LOGIC_ANALYZER_USAGE.md`. Quick version:
+  ```sh
+  export PATH="$HOME/sr/bin:$PATH" LD_LIBRARY_PATH="$HOME/sr/lib"
+  sigrok-cli --scan                                  # expect "Kingst LA1016"
+  sigrok-cli -d kingst-la2016 --config samplerate=50khz --channels CH1 \
+    --samples 75000 -O bits | grep '^CH1:' | sed 's/^CH1://' | tr -cd '01'
+  ```
+  Then run-length the 0/1 stream (1 char = 1 sample; ms = run/samplerate*1000)
+  to get period/freq/duty. **Last validated result (100 ms blink):** HIGH
+  99.96 ms, LOW 99.93 ms, period 199.89 ms = 5.003 Hz, duty 50.0%, jitter
+  0.08 ms — i.e. the LED toggles correctly at the intended rate.
+  Min sample rate is 20 kHz; 50 kHz gives ample resolution for a ~5 Hz signal.
+- **Live temperature:** `tools/temp_watch.sh [interval_s]` prints a timestamped
+  live LM75BD reading (Ctrl-C to stop). It polls the on-chip `g_lm75_temp_c10`
+  global over the J-Link — no UART needed — and re-derives the symbol address from
+  `firmware.elf` each launch, so it survives rebuilds. Each sample opens its own
+  J-Link session (~0.5 s), so stop it before flashing. (There is no serial/UART
+  output in the firmware yet; if `pio device monitor` logs are wanted, add an SCI
+  UART printf and wire TX to a USB-serial adapter or the J-Link VCOM line.)
+
+## Toolchain paths
+
+- PlatformIO core: `~/.platformio/penv/bin/pio`
+- GCC: `~/.platformio/packages/toolchain-gccarmnoneeabi/bin/arm-none-eabi-*`
+- FSP framework: `~/.platformio/packages/framework-renesas-fsp/`
+- Scratchpad (J-Link scripts, downloaded datasheet/UM PDFs): the session
+  scratchpad dir under `/tmp/claude-*`.
