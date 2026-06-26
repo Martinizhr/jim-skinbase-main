@@ -14,7 +14,7 @@ MCU facts: Cortex-M4F, 512 KB flash @ 0x0, 64 KB SRAM @ 0x1FFE0000, core clock
 | Fault light (LED) | P106 | 42 | GPIO output | CH1 | Active-high LED; used as blink/heartbeat |
 | **RH** | **P400** | 1 | **GTIOC6A** (GPT ch6) | **CH14** | Phase-shifted PWM, lags LH by 180°; 5 V-tolerant |
 | **LH** | **P401** | 2 | **GTIOC6B** (GPT ch6) | **CH15** | Phase-shifted PWM (same duty as RH); 5 V-tolerant |
-| **PWM-DAC** | **P500** | 49 | **GTIOC11A** (GPT ch11) | **CH0** | 1 kHz PWM → RC low-pass = DC; duty ramps 0→100% |
+| **PWM-DAC** | **P500** | 49 | **GTIOC11A** (GPT ch11) | **CH0** | 1 kHz PWM → RC low-pass = DC; duty set from PiPWM (gated by PiEN) |
 | **Footswitch** | **P410** | 13 | GPIO input (polled, debounced) | (drive via LA PWM1 for test) | **Low = depressed**; internal pull-up; 5 V-tolerant |
 | **Pi_Footswitch** | **P207** | 21 | GPIO output | **CH13** | To Raspberry Pi; mirrors the footswitch state |
 | **I2C SCL** | **P205** | 23 | **SCL1_A** (IIC ch1) | — | LM75BD clock; 100 kHz; 5 V-tolerant (middle drive) |
@@ -78,11 +78,12 @@ J-Link (`PIDR 0x40040086` bit10 = P410, `PODR 0x40040040` bit7 = P207).
     time needed because they never overlap below 50%.
   - Validated on the LA: 500 kHz, RH duty == LH duty, 0% overlap, RH lags LH by
     ~180°, clean 10/20/30/40% plateaus.
-- **PWM-to-DC / PWM DAC (GPT channel 11 → P500)** — 1 kHz saw-wave PWM whose duty
-  ramps 0% → 100% in 0.1% steps, one step per period (then wraps), via the GPT11
-  counter-overflow interrupt. Feed P500 through an RC low-pass to get a rising DC
-  ramp (~1 s sweep). Validated on the LA: 1000 Hz, linear duty ramp 0→100% then
-  reset. NVIC IRQ0 = GPT11 overflow.
+- **PWM-to-DC / PWM DAC (GPT channel 11 → P500)** — 1 kHz saw-wave PWM through an
+  RC low-pass = a DC level. Its duty is set each GPT11 counter-overflow (the 1 kHz
+  "tick" ISR, NVIC IRQ0) from the **measured PiPWM duty** (see the Pi master-control
+  block below), gated off (P500 low) when PiEN is disabled. (Originally it
+  self-swept 0→100 % for bring-up; that was replaced by the PiPWM mapping.)
+  Validated on the LA: PiPWM 74 % @ 1 kHz → P500 47.8 % @ 1 kHz.
 - **Footswitch → Pi forwarding (P410 → P207)** — the footswitch input (P410,
   active-low) is mirrored onto Pi_Footswitch (P207) with **debounce**. P410 is
   polled inside the 1 kHz PWM-DAC ISR; a change is forwarded only after the level

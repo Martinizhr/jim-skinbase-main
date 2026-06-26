@@ -1,92 +1,111 @@
-# Custom RA6T1 board — P106 blink (FSP)
+# Custom RA6T1 board firmware (PlatformIO + Renesas FSP)
 
-PlatformIO project for a **custom board using the Renesas R7FA6T1AD3CFM#AA0**
-(RA6T1 group, Arm Cortex‑M4F, 120 MHz capable, 512 KB flash / 64 KB SRAM /
-8 KB data flash, LQFP‑64). The application blinks the **fault light on P106**
-twice a second using the Renesas FSP IOPORT driver — a "hello world" to prove
-the toolchain, clocks and board bring‑up.
+Firmware for a **custom board built around the Renesas R7FA6T1AD3CFM#AA0**
+(RA6T1 group, Arm Cortex‑M4F, 512 KB flash / 64 KB SRAM / 8 KB data flash,
+LQFP‑64). It boots **directly from the application at 0x0 — no bootloader**.
+Core clock is the internal **HOCO at 20 MHz** (crystal‑free; see Clock below).
 
-## Build / upload
+This started as a P106 "hello‑world" blink and has grown into the analog
+front‑end controller for a Raspberry‑Pi‑driven treatment device.
+
+## What it does
+
+All of the following are implemented and validated on a Kingst LA1016 logic
+analyzer and over a SEGGER J‑Link. See **`BOARD.md`** for the full pin map / LA
+channel assignments and **`CLAUDE.md`** for build details and hard‑won gotchas.
+
+- **Fault LED (P106)** — heartbeat blink.
+- **LH/RH phase PWM (GPT6 → P401/P400)** — 500 kHz pair, same duty, RH 180° out
+  of phase with LH (two interleaved pulses, ≤45 % duty, no overlap).
+- **PWM‑DAC (GPT11 → P500)** — 1 kHz PWM → RC low‑pass = a DC level; duty driven
+  by the measured PiPWM duty (below).
+- **LM75BD temperature sensor (I2C, `r_iic_master`, IIC1 → P205/P206, addr 0x48)**
+  — programs the OS over‑temp output + trip points, reads temperature; the OS
+  line **Temp_OS (P409) is mirrored → Pi_Temp_OS (P112)**.
+- **Footswitch (P410) → Pi_Footswitch (P207)** — debounced level mirror.
+- **PiSounder (P101) → Sounder/buzzer (P407)** — level mirror.
+- **Pi master‑control:**
+  - **PiEN (P200)** — master enable; gates LH/RH + PWM‑DAC (their pins are driven
+    LOW when disabled; safe‑off at boot).
+  - **PiPWM (P104 = GTIOC1B)** — incoming PWM whose duty is measured continuously
+    by GPT1 input capture; mapped **50–100 % → 0–X %** to set the PWM‑DAC duty.
+  - **PiTreatEn (P111) → RLY (P408)** — relay driven to the inverse of the mode
+    line (low = Bipolar → RLY high; high = Monopolar → RLY low).
+
+The footswitch/Temp_OS/Sounder mirrors, PiEN/PiTreatEn polling and the PWM‑DAC
+duty update all ride one **1 kHz GPT11 overflow "tick"**.
+
+## Build / flash
 
 ```
-pio run            # build -> .pio/build/custom_ra6t1/firmware.{elf,bin}
-pio run -t upload  # flash via J-Link (SWD)
+pio run                       # -> .pio/build/custom_ra6t1/firmware.{elf,bin}
+pio run -t clean && pio run   # REQUIRED after editing any FSP variant/builder
+                              # file (the cached archive otherwise ignores it)
 ```
 
-The image boots directly from address 0x0 (no bootloader): CPU vectors at 0x0,
-the MCU option‑setting registers (OFS0/OFS1/MPU) at 0x400, code, then `.data`/
-`.bss`/stack in SRAM at 0x1FFE0000.
+**Do not use `pio run -t upload`** — its J‑Link reset sequence is unreliable on
+this MCU. Flash with the manual J‑Link recipe (full script in `CLAUDE.md`):
 
-## What makes up the board support
+```
+JLinkExe -device R7FA6T1AD -if SWD -speed 1000 -NoGui 1 -CommanderScript <script>
+#   connect / halt / loadbin firmware.bin,0x0 / verifybin firmware.bin,0x0 / r / g
+```
 
-The `renesas-ra` PlatformIO platform ships board/variant support only for the
-Arduino RA boards, so three pieces were added for this MCU. **Two of them live
-outside this repository**, inside the installed PlatformIO packages — re‑apply
-them if the platform/framework is reinstalled or used on another machine.
+SWD wiring: SWDIO→P108, SWCLK→P300, GND, VTref→3V3.
 
-1. **`boards/custom_ra6t1.json`** (in this repo) — board definition: `ra6t1`
-   MCU, Cortex‑M4, 512 KB/64 KB, FSP framework, J‑Link debug.
+## Tools
 
-2. **FSP variant `CUSTOM_RA6T1`** (in the framework package):
-   `~/.platformio/packages/framework-renesas-fsp/variants/CUSTOM_RA6T1/`
-   This is the equivalent of what the Renesas Smart Configurator (RASC) would
-   generate. Key files:
-   - `memory_regions.ld` — RA6T1 memory map (flash 0x0/512 KB, **SRAM
-     0x1FFE0000/64 KB**, data flash 0x40100000/8 KB), `FLASH_IMAGE_START = 0x0`.
-   - `fsp.ld` — linker script. Unlike the Arduino script it **places
-     `.rom_registers` at 0x400** so the OFS registers are in the image.
-   - `includes/ra_cfg/fsp_cfg/bsp/bsp_mcu_family_cfg.h` — `BSP_MCU_GROUP_RA6T1`,
-     112 vector entries, HOCO 16/18/20 MHz map, OFS0/OFS1, MPU defaults.
-   - `includes/ra_cfg/fsp_cfg/bsp/bsp_mcu_device_pn_cfg.h` — `BSP_MCU_R7FA6T1AD3CFM`,
-     sizes, LQFP‑64.
-   - `includes/ra_gen/bsp_clock_cfg.h` — clock tree (see below).
-   - `tmp_gen_c_files/pin_data.c` — pin table; **P106 = output**.
-   - `tmp_gen_c_files/common_data.c` — IOPORT instance + the OFS/ID‑code arrays
-     (see note below), `tmp_gen_c_files/vector_data.c` — empty (no IRQs).
+- **`tools/temp_watch.sh [s]`** — live LM75BD temperature over J‑Link.
+- **`tools/pi_state.sh [s]`** — live Pi‑control state (PiEN, signals, PiPWM→DAC
+  duty, PiTreatEn/RLY) over J‑Link.
+- **`tools/sync_fsp_support.sh {save|restore|diff}`** — snapshot/restore the
+  out‑of‑package board support (see below).
 
-3. **Builder patch** `~/.platformio/platforms/renesas-ra/builder/frameworks/fsp.py`
-   — added an `ra6t1` branch that compiles `bsp/mcu/ra6t1` + `r_ioport` and
-   defines `_RA_CORE=CM4`.
+> Only one host can own the SWD probe at a time — stop these watchers before
+> flashing or other J‑Link reads.
+
+## Board support (and where it lives)
+
+The stock `renesas-ra` PlatformIO platform only ships Arduino RA boards, so three
+pieces were hand‑authored for this MCU:
+
+1. **`boards/custom_ra6t1.json`** (in this repo) — board definition.
+2. **FSP variant `CUSTOM_RA6T1`** — the equivalent of Renesas Smart Configurator
+   output: `memory_regions.ld` (SRAM @ **0x1FFE0000**), `fsp.ld` (places
+   `.rom_registers` at 0x400 for a no‑bootloader image), the `bsp`/clock/pin
+   config headers, `pin_data.c`, `common_data.c` (IOPORT + OFS arrays + the
+   relocatable vector table), and `vector_data.h`.
+3. **Builder patches** — `frameworks/fsp.py` (an `ra6t1` branch building
+   `bsp/mcu/ra6t1` + `r_ioport`, `r_gpt`, `r_iic_master`; `_RA_CORE=CM4`) and
+   `main.py` (J‑Link upload feeds the `.bin` to `loadbin`).
+
+**Items 2 and 3 live in the installed PlatformIO packages under `~/.platformio`,
+not where git can see them.** They are snapshotted into **`vendor/`** and synced
+with `tools/sync_fsp_support.sh` — run `save` after editing them (then commit),
+and `restore` (+ `pio run -t clean`) on a fresh install or new machine. See
+`vendor/README.md`.
 
 ### Why OFS lives in `common_data.c`
 
-FSP's `bsp_rom_registers.c` only exports *static* symbols, so when the FSP
-sources are compiled into a static archive the linker never pulls that object
-in and the OFS registers/ID code get dropped. For a no‑bootloader image they
-must be present, so identical definitions (driven by the same config macros)
-are placed in `common_data.c`, which is always linked. The OFS values are
-verified in the build: OFS0 = `0xFFFFFFFF` (watchdogs disabled), OFS1 =
-`0xFFFFFDFF` (HOCO field = 20 MHz).
+FSP's `bsp_rom_registers.c` and `vector_data.c` only export weakly/locally
+referenced symbols, so when FSP is compiled into a static archive the linker
+drops them — the OFS option registers and the interrupt vector table go missing.
+For a no‑bootloader image they must be present, so they are defined in
+`common_data.c` (always linked via `g_ioport`). Verify in the image:
+OFS0 = `0xFFFFFFFF`, OFS1 = `0xFFFFFDFF` (HOCO field = 20 MHz), and the vector
+slots hold real ISR addresses (`xxd -s 0x40 firmware.bin`).
 
-## Clock configuration
+## Clock
 
-Default is a **conservative, crystal‑free clock: ICLK = HOCO @ 20 MHz, no PLL**.
-This is chosen so the firmware boots on the board regardless of whether a main
-crystal is fitted. To run at the full **120 MHz**, edit `bsp_clock_cfg.h` in the
-variant. All‑internal option (no crystal):
+Conservative default: **ICLK = HOCO @ 20 MHz, no PLL, no external crystal** —
+boots regardless of whether the crystal is fitted. To run at **120 MHz**, edit
+`bsp_clock_cfg.h` in the variant (PLL ×6 from HOCO) and keep `f_cpu` in
+`boards/custom_ra6t1.json` in sync.
 
-```
-BSP_CFG_PLL_SOURCE  = BSP_CLOCKS_SOURCE_CLOCK_HOCO   /* 20 MHz */
-BSP_CFG_PLL_DIV     = BSP_CLOCKS_PLL_DIV_1
-BSP_CFG_PLL_MUL     = BSP_CLOCKS_PLL_MUL_6_0          /* 20 x6 = 120 MHz */
-BSP_CFG_CLOCK_SOURCE= BSP_CLOCKS_SOURCE_CLOCK_PLL
-BSP_CFG_ICLK_DIV    = BSP_CLOCKS_SYS_CLOCK_DIV_1      /* 120 MHz */
-BSP_CFG_PCLKB_DIV   = BSP_CLOCKS_SYS_CLOCK_DIV_2      /* <= 60 MHz */
-BSP_CFG_FCLK_DIV    = BSP_CLOCKS_SYS_CLOCK_DIV_2      /* <= 60 MHz */
-```
+## Documentation map
 
-If the board has a crystal, set `BSP_CFG_XTAL_HZ`, switch `BSP_CFG_PLL_SOURCE`
-to `MAIN_OSC` and pick a multiplier giving 120–240 MHz PLL output, then keep the
-`f_cpu` in `boards/custom_ra6t1.json` in sync.
-
-## Values worth confirming against your hardware / RASC
-
-These were derived from the RA6T1 datasheet + User's Manual and RA6‑family FSP
-files (the per‑project headers are not published by Renesas). High confidence,
-but a one‑time RASC blinky for R7FA6T1AD3CFM is the definitive cross‑check:
-
-- **OFS1** base and **MPU PC0/PC1** values (taken from the RA6M1 sibling).
-- The exact `BSP_CFG_MCU_PART_*` spellings.
-
-Confirmed from primary docs: SRAM @ 0x1FFE0000 (UM Table 14.2), 512 K/64 K/8 K
-(datasheet Table 1.12), 112 vector entries, HOCO 16/18/20 MHz, `PART_SERIES = 6`.
+- **`BOARD.md`** — pin map, LA channel assignments, per‑function details.
+- **`CLAUDE.md`** — build/flash specifics and every hard‑won gotcha.
+- **`KINGST_LA1016_LOGIC_ANALYZER_USAGE.md`** — sigrok capture / PWM‑generator how‑to.
+- **`vendor/README.md`** — the out‑of‑package board‑support snapshot + sync.
+- **`docs/`** — datasheets and User's Manuals (RA6T1 DS/UM, LM75B).

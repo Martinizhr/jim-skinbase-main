@@ -15,8 +15,9 @@ P106 fault-LED blink (5.00 Hz/50%), and a **500 kHz PWM pair on GPT ch6 →
 P400 (RH) / P401 (LH)**. Current mode: **two same-duty pulses 180° out of phase**
 (RH lags LH by half a period), duty adjustable 10–40% (hard cap 45%, no dead
 time). Earlier it was complementary-with-dead-time — see the GPT gotcha for both
-recipes. Also a **PWM-to-DC (PWM DAC) on P500 = GPT ch11 → CH0**: 1 kHz, duty
-ramps 0→100% in 0.1%/period steps via the GPT11 overflow interrupt. And
+recipes. Also a **PWM-to-DC (PWM DAC) on P500 = GPT ch11 → CH0**: 1 kHz PWM whose
+duty is set from the measured PiPWM duty each GPT11 overflow (see Pi master-control
+below; it no longer self-sweeps). And
 **Footswitch forwarding: P410 (low=pressed) → P207 (Pi_Footswitch, CH13)**,
 polled + 20 ms-debounced inside that same 1 kHz GPT11 ISR (straight mirror). And
 **Pi master-control: PiEN (P200, CH9) gates LH/RH + PWM-DAC** (disabled → those

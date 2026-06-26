@@ -17,6 +17,11 @@ reproduce it).
 - udev rule: `/etc/udev/rules.d/61-kingst-la.rules` (grants `plugdev` access to `77a1:01a2`)
 - Driver: `kingst-la2016` (handles both LA2016 and LA1016)
 - Channels: the device exposes `CH0`–`CH15` (plus `PWM1`, `PWM2`). "Channel 1" = `CH1`.
+  The **current CH→board‑signal map** lives in `BOARD.md` ("Logic analyzer" table)
+  — e.g. CH0=P500 PWM‑DAC, CH1=P106 LED, CH8=P111 PiTreatEn, CH9=P200 PiEN,
+  CH11=P104 PiPWM, CH14/CH15=P400/P401 RH/LH.
+- **Tip:** the LA can capture all 16 channels while the Pi (or any external source)
+  drives the inputs; it can only *generate* PWM1/PWM2 when not capturing.
 
 ## Environment
 
