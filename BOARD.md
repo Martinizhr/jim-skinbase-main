@@ -23,6 +23,10 @@ MCU facts: Cortex-M4F, 512 KB flash @ 0x0, 64 KB SRAM @ 0x1FFE0000, core clock
 | **Pi_Temp_OS** | **P112** | 37 | GPIO output | **CH12** | To Raspberry Pi; mirrors Temp_OS (P409) |
 | **PiSounder** | **P101** | 47 | GPIO input | **CH10** | Sounder command from Raspberry Pi; drive via LA **PWM2** for test |
 | **Sounder** | **P407** | 16 | GPIO output | — | Drives the buzzer; mirrors PiSounder (P101); idle low; 5 V-tolerant |
+| **PiTreatEn** | **P111** | 36 | GPIO input | **CH8** | Mode from Pi: **low = Bipolar, high = Monopolar**. RLY = its inverse |
+| **PiEN** | **P200** | 27 | GPIO input | **CH9** | Master enable from Pi: **high = Enabled, low = Disabled**. NMI pin (NMI off) |
+| **PiPWM** | **P104** | 44 | **GTIOC1B** (GPT ch1) | **CH11** | PWM from Pi; duty measured by GPT1 input capture; not 5 V-tolerant |
+| **RLY** | **P408** | 15 | GPIO output | — (no probe) | Relay; driven to the **inverse** of PiTreatEn; 5 V-tolerant |
 | SWDIO | P108 | 33 | SWD data (TMS/SWDIO) | — | J-Link debug |
 | SWCLK | P300 | 32 | SWD clock (TCK/SWCLK) | — | J-Link debug |
 | VTref | VCC | — | 3.3 V | — | J-Link senses target voltage here |
@@ -35,7 +39,10 @@ Channel assignments currently in use (see `KINGST_LA1016_LOGIC_ANALYZER_USAGE.md
 |------------|--------|--------|
 | CH0  | P500 | PWM-DAC (GTIOC11A) |
 | CH1  | P106 | Fault LED |
+| CH8  | P111 | PiTreatEn (input from Pi) |
+| CH9  | P200 | PiEN (input from Pi) |
 | CH10 | P101 | PiSounder (input from Pi; drive via PWM2 to test) |
+| CH11 | P104 | PiPWM (input from Pi; GTIOC1B) |
 | CH12 | P112 | Pi_Temp_OS (output to Pi) |
 | CH13 | P207 | Pi_Footswitch (output to Pi) |
 | CH14 | P400 | RH (GTIOC6A) |
@@ -110,6 +117,28 @@ J-Link (`PIDR 0x40040086` bit10 = P410, `PODR 0x40040040` bit7 = P207).
   Verified: PWM2 high → `g_sounder`=1, P407 high, **buzzer sounds** (steady tone,
   confirmed by ear); PWM2 off → `g_sounder`=0, P407 low, silent. P101 has no
   internal pull-down, so it must always be driven (Pi or PWM2).
+- **Pi master enable + treatment mode (PiEN / PiPWM / PiTreatEn → signals + RLY).**
+  Three Pi-driven control lines reshape the front-end:
+  - **PiEN (P200) gating.** HIGH = enabled, LOW = disabled. While disabled,
+    **LH/RH (P400/P401) and the PWM-DAC (P500) are held LOW**; enabled, they
+    generate as usual (LH/RH keep the 10/20/30/40 % test sweep). Done by re-muxing
+    those three pins between their GPT function and GPIO-output-LOW on the 1 kHz
+    tick — the GPT counters and the 1 kHz heartbeat never stop, so the
+    footswitch/Temp_OS/Sounder mirrors and RLY keep running while disabled. The
+    three pins **boot LOW** (safe-off) until PiEN is read HIGH.
+  - **PiPWM (P104 = GTIOC1B) → PWM-DAC duty.** GPT1 input capture measures the
+    incoming PWM duty continuously; PiPWM **50–100 %** maps to PWM-DAC **0–X %**
+    (X = `DAC_MAX_DUTY_PCT`, default 100). No PiPWM edge for 50 ms → duty 0 (safe).
+    The old 0→100 % self-sweep is gone.
+  - **PiTreatEn (P111) → RLY (P408).** RLY is the **inverse** of PiTreatEn
+    (LOW/Bipolar → RLY HIGH; HIGH/Monopolar → RLY LOW), straight on the 1 kHz tick.
+  - Verify with `tools/pi_state.sh` (decodes `g_pien`, `g_signals_enabled`,
+    `g_pipwm_permille`, `g_dac_duty`, `g_treaten`, `g_rly` over J-Link). With the
+    Pi off (floating) the logic already reads correctly: PiEN low → disabled,
+    PiTreatEn floating-high → RLY low, no PiPWM → DAC 0.
+  - **No internal pull-down** on P200/P111 — drive them from the Pi or fit external
+    pull-downs so an undriven bus = Disabled / Bipolar. P104 is **not 5 V-tolerant**
+    (Pi GPIO is 3.3 V → fine).
 
 ## RA6T1 pin facts worth remembering
 
@@ -130,6 +159,15 @@ J-Link (`PIDR 0x40040086` bit10 = P410, `PODR 0x40040040` bit7 = P207).
   - P112: VCOUT, SCK9, RSPCKB (used as plain GPIO output for Pi_Temp_OS)
   - P101: IRQ1/KR01, AGTEE0, GTETRGB, GTIOC5A, TXD0/MOSI0, SDA1_B (plain GPIO in)
   - P407: AGTIO0, CTS4_RTS4, SDA0_B, ADTRG0 (plain GPIO out; 5 V tolerant)
+  - P104: IRQ1/KR04, GTETRGB, GTIOC1B, RXD8/MISO8/SCL8, SSLA1_A (used: GTIOC1B capture)
+  - P111: IRQ4, GTIOC3A_A, SCK2/SCK9, RSPCKB_B (used as plain GPIO input)
+  - P200: NMI only (used as plain GPIO input; NMI stays disabled)
+  - P408: IRQ7, GTOWLO, GTIOC10B, RXD3/MISO3/SCL3, SCL0_B (plain GPIO out; 5 V tolerant)
+- **All GPT channels 0–12 are 32-bit** (`BSP_FEATURE_GPT_32BIT_CHANNEL_MASK`), so
+  GPT1 input capture at PCLKD/1 (50 ns) measures any PiPWM frequency without a
+  prescaler. GPT capture sources are OR-able bitmasks — OR the `_WHILE_GTIOCA_LOW`
+  and `_WHILE_GTIOCA_HIGH` variants to capture GTIOCB edges regardless of the
+  unconnected GTIOC1A.
 - **Reading pin levels over J-Link:** PODR (output data) = port base + 0x02,
   PIDR (input data) = port base + 0x04 (port stride 0x20; PORT0 @ 0x40040000, so
   PORT4 @ 0x40040080). PIDR reads over a *running* J-Link have been unreliable

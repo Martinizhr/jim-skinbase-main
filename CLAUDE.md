@@ -19,6 +19,12 @@ recipes. Also a **PWM-to-DC (PWM DAC) on P500 = GPT ch11 → CH0**: 1 kHz, duty
 ramps 0→100% in 0.1%/period steps via the GPT11 overflow interrupt. And
 **Footswitch forwarding: P410 (low=pressed) → P207 (Pi_Footswitch, CH13)**,
 polled + 20 ms-debounced inside that same 1 kHz GPT11 ISR (straight mirror). And
+**Pi master-control: PiEN (P200, CH9) gates LH/RH + PWM-DAC** (disabled → those
+pins held LOW via runtime GPIO re-mux, counters/heartbeat keep running; safe-off
+at boot); **PiPWM (P104=GTIOC1B, CH11) duty is measured by GPT1 input capture**
+and now drives the **PWM-DAC duty** (PiPWM 50–100 % → DAC 0–X %, X=100; sweep
+removed; no-edge-50 ms → 0); and **PiTreatEn (P111, CH8) → RLY (P408) inverse**
+(low/Bipolar→RLY high, high/Monopolar→RLY low). Also
 an **LM75BD temperature sensor over I2C** (IIC ch1: SCL1_A=P205, SDA1_A=P206,
 addr 0x48, 100 kHz, `r_iic_master`): the firmware programs its OS output
 (comparator/active-low) + trip points (Tos=30 °C/Thyst=29 °C) and reads temp every
@@ -194,6 +200,27 @@ machine. If a clean build suddenly fails, re-apply them.
   footswitch: `enabled=on, output_duty_cycle=100` = DC high = buzzer ON;
   `enabled=off` = low = silent. Confirm via the `g_sounder` RAM global (1/0) and
   by ear. (P101 has no internal pull-down — keep it driven.)
+- **PiPWM duty measured by GPT1 input capture (P104 = GTIOC1B).** All GPT channels
+  0–12 are 32-bit (`BSP_FEATURE_GPT_32BIT_CHANNEL_MASK`), so a free-running GPT1 at
+  PCLKD/1 (50 ns) handles any PiPWM frequency. Recipe: `clear_source =
+  capture_a_source =` rising, `capture_b_source =` falling → capture A = period,
+  capture B = high-time, duty = high/period (computed in the capture-A ISR). The
+  `gpt_source_t` capture sources are **OR-able bitmasks** — OR the
+  `_WHILE_GTIOCA_LOW | _WHILE_GTIOCA_HIGH` variants so the unconnected GTIOC1A
+  doesn't gate the capture. Two new NVIC slots (5/6 = `gpt_capture_a_isr`/`_b_isr`,
+  events `EVENT_GPT1_CAPTURE_COMPARE_A/B`). A staleness counter on the 1 kHz tick
+  forces duty 0 if no edge arrives for 50 ms (safe when PiPWM is absent).
+- **PiEN gating = runtime pin re-mux, NOT GPT stop.** To force LH/RH/PWM-DAC
+  (P400/P401/P500) LOW on disable, the firmware `R_IOPORT_PinCfg`s those pins
+  between their GPT function and `PORT_DIRECTION_OUTPUT|PORT_OUTPUT_LOW`; the GPT6/
+  GPT11 **counters keep running** so the 1 kHz heartbeat (and every mirror) never
+  stops. Stopping GPT6 or using its `stop_level` would NOT give LOW (its one-shot
+  pulse mode uses `stop_level=HIGH` for polarity — see the GPT gotcha). Pin re-mux
+  is done only from the GPT11 ISR (`pien_tick`) and once at boot **before** the ISR
+  starts, so no two contexts touch PFS at once. P400/P401/P500 **boot GPIO-low**
+  (safe-off) in `pin_data.c`; `main()` reads PiEN and enables only if HIGH. P200
+  (NMI pin) / P111 have **no internal pull-down** — drive them or fit external
+  pull-downs so undriven = Disabled / Bipolar.
 - **Probe dropping off USB:** the J-Link re-enumerated mid-session
   (`1366:0101` ↔ `1366:1020`). Re-seat the cable / use a solid USB port. Check
   with `lsusb | grep -i segger`.
@@ -263,6 +290,11 @@ see `README.md`.
   J-Link session (~0.5 s), so stop it before flashing. (There is no serial/UART
   output in the firmware yet; if `pio device monitor` logs are wanted, add an SCI
   UART printf and wire TX to a USB-serial adapter or the J-Link VCOM line.)
+- **Live Pi-control state:** `tools/pi_state.sh [interval_s]` decodes the
+  Pi-driven control globals over J-Link — PiEN/`g_signals_enabled`,
+  PiPWM duty + frequency (`g_pipwm_permille`/`g_pipwm_period`) → PWM-DAC duty
+  (`g_dac_duty`), and PiTreatEn/`g_rly`. Omit the interval for a one-shot snapshot.
+  Re-derives symbol addresses from `firmware.elf` each launch.
 
 ## Toolchain paths
 

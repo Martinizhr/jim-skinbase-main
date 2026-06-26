@@ -129,25 +129,133 @@ static const timer_cfg_t g_dac_cfg =
     .p_extend          = &g_dac_ext,
 };
 
-/* Footswitch debounce, Temp_OS and Sounder mirroring run on this 1 kHz tick. */
+/* ------------------------------------------------------------------------- *
+ * PiPWM duty measurement: P104 = GTIOC1B, measured with GPT1 input capture.
+ *
+ * The incoming PWM from the Pi clears the GPT1 counter on every rising edge, so:
+ *   capture A (rising) = period counts,  capture B (falling) = high-time counts.
+ * duty = high / period. GPT1 is a 32-bit counter at PCLKD/1 (20 MHz, 50 ns), so
+ * any PiPWM frequency fits without a prescaler. The capture sources OR together
+ * the "_WHILE_GTIOCA_LOW/HIGH" variants so the (unconnected) GTIOC1A level is
+ * irrelevant. Duty is computed continuously, independent of PiEN.
+ * ------------------------------------------------------------------------- */
+#define DAC_MAX_DUTY_PCT     (100U)  /* X: PiPWM 100% maps to this DAC duty       */
+#define PIPWM_STALE_TICKS    (50U)   /* 50 ms with no edge -> duty treated as 0   */
+
+#define CAP_RISE  ((gpt_source_t) (GPT_SOURCE_GTIOCB_RISING_WHILE_GTIOCA_LOW  \
+                                 | GPT_SOURCE_GTIOCB_RISING_WHILE_GTIOCA_HIGH))
+#define CAP_FALL  ((gpt_source_t) (GPT_SOURCE_GTIOCB_FALLING_WHILE_GTIOCA_LOW \
+                                 | GPT_SOURCE_GTIOCB_FALLING_WHILE_GTIOCA_HIGH))
+
+static gpt_instance_ctrl_t g_cap_ctrl;
+
+void pipwm_capture_cb(timer_callback_args_t * p_args);
+
+static const gpt_extended_cfg_t g_cap_ext =
+{
+    .gtioca            = { .output_enabled = false, .stop_level = GPT_PIN_LEVEL_LOW },
+    .gtiocb            = { .output_enabled = false, .stop_level = GPT_PIN_LEVEL_LOW },
+    .start_source      = GPT_SOURCE_NONE,
+    .stop_source       = GPT_SOURCE_NONE,
+    .clear_source      = CAP_RISE,   /* reset counter each rising edge -> period */
+    .capture_a_source  = CAP_RISE,   /* GTCCRA = period (rising-to-rising)       */
+    .capture_b_source  = CAP_FALL,   /* GTCCRB = high time (rising-to-falling)   */
+    .count_up_source   = GPT_SOURCE_NONE,
+    .count_down_source = GPT_SOURCE_NONE,
+    .capture_filter_gtioca = GPT_CAPTURE_FILTER_NONE,
+    .capture_filter_gtiocb = GPT_CAPTURE_FILTER_NONE,
+    .capture_a_ipl     = 13,
+    .capture_b_ipl     = 13,
+    .capture_a_irq     = VECTOR_NUMBER_GPT1_CAPTURE_COMPARE_A,
+    .capture_b_irq     = VECTOR_NUMBER_GPT1_CAPTURE_COMPARE_B,
+    .p_pwm_cfg         = NULL,
+    .gtior_setting.gtior = 0U,
+};
+
+static const timer_cfg_t g_cap_cfg =
+{
+    .mode              = TIMER_MODE_PERIODIC,   /* free counter, cleared on rising */
+    .period_counts     = 0xFFFFFFFFU,
+    .duty_cycle_counts = 0U,
+    .source_div        = TIMER_SOURCE_DIV_1,
+    .channel           = 1,
+    .cycle_end_ipl     = BSP_IRQ_DISABLED,
+    .cycle_end_irq     = FSP_INVALID_VECTOR,
+    .p_callback        = pipwm_capture_cb,
+    .p_context         = NULL,
+    .p_extend          = &g_cap_ext,
+};
+
+/* Debug snapshots (readable over J-Link). */
+volatile uint32_t g_pipwm_period   = 0U;   /* last period in counts            */
+volatile uint32_t g_pipwm_high     = 0U;   /* last high time in counts         */
+volatile uint32_t g_pipwm_permille = 0U;   /* measured duty, 0..1000 (per-mille) */
+static volatile uint32_t g_pipwm_stale = PIPWM_STALE_TICKS; /* ticks since edge */
+
+void pipwm_capture_cb(timer_callback_args_t * p_args)
+{
+    if (TIMER_EVENT_CAPTURE_B == p_args->event)
+    {
+        /* Falling edge: counter holds the high time (since the last rising). */
+        g_pipwm_high = p_args->capture;
+    }
+    else if (TIMER_EVENT_CAPTURE_A == p_args->event)
+    {
+        /* Rising edge: counter holds the full period, then resets. */
+        uint32_t period = p_args->capture;
+        g_pipwm_period = period;
+        if (period > 0U)
+        {
+            uint32_t high = g_pipwm_high;
+            if (high > period)
+            {
+                high = period;
+            }
+            g_pipwm_permille = (uint32_t) (((uint64_t) high * 1000U) / period);
+        }
+        g_pipwm_stale = 0U;
+    }
+}
+
+/* Footswitch, Temp_OS, Sounder mirrors + PiEN/PiTreatEn run on this 1 kHz tick. */
 static void footswitch_tick(void);
 static void temp_os_tick(void);
 static void sounder_tick(void);
+static void pien_tick(void);
+static void treaten_tick(void);
 
-/* Fires once per 1 kHz period: bump the PWM-DAC duty by 0.1% (wrapping after
- * 100%) and run one footswitch debounce step. */
+/* Fires once per 1 kHz period. Sets the PWM-DAC duty from the measured PiPWM
+ * duty (PiPWM 50..100% -> DAC 0..X%), then runs the polled mirrors and the
+ * PiEN / PiTreatEn handling. */
 void pwm_dac_overflow_cb(timer_callback_args_t * p_args)
 {
     (void) p_args;
-    g_dac_duty += DAC_STEP_COUNTS;
-    if (g_dac_duty > DAC_PERIOD_COUNTS)
+
+    /* PiPWM staleness: if no rising edge for PIPWM_STALE_TICKS ms, force duty 0
+     * (safe -> DAC off) so a stopped/disconnected PiPWM doesn't hold a level. */
+    if (g_pipwm_stale < PIPWM_STALE_TICKS)
     {
-        g_dac_duty = 0U;
+        g_pipwm_stale++;
     }
+    else
+    {
+        g_pipwm_permille = 0U;
+    }
+
+    /* Map PiPWM duty 50..100% (per-mille 500..1000) -> 0..X% of full scale. */
+    uint32_t d = g_pipwm_permille;
+    if (d < 500U)  { d = 500U; }
+    if (d > 1000U) { d = 1000U; }
+    uint32_t norm = (d - 500U) * 2U;          /* 0..1000 */
+    g_dac_duty = (uint32_t) (((uint64_t) norm * DAC_PERIOD_COUNTS * DAC_MAX_DUTY_PCT)
+                             / 100000U);
     R_GPT_DutyCycleSet(&g_dac_ctrl, g_dac_duty, GPT_IO_PIN_GTIOCA);
+
     footswitch_tick();
     temp_os_tick();
     sounder_tick();
+    pien_tick();
+    treaten_tick();
 }
 
 /* ------------------------------------------------------------------------- *
@@ -393,6 +501,73 @@ static void sounder_tick(void)
     g_sounder = (uint8_t) s;
 }
 
+/* ------------------------------------------------------------------------- *
+ * PiEN (P200) master enable: gates LH/RH (GPT6) and the PWM-DAC (GPT11).
+ *
+ * Enabling/disabling is done by re-muxing the three signal pins between their
+ * GPT peripheral function and a plain GPIO output driven LOW. The GPT counters
+ * keep running in both states (only the pin mux changes), so the GPT11 1 kHz
+ * heartbeat ISR -- and every mirror that rides it -- never stops. Disable forces
+ * P400/P401/P500 LOW; the footswitch/Temp_OS/Sounder mirrors and RLY keep going.
+ * ------------------------------------------------------------------------- */
+#define SIG_CFG_GPT_AB  ((uint32_t) IOPORT_CFG_DRIVE_MID | (uint32_t) IOPORT_CFG_PERIPHERAL_PIN \
+                         | (uint32_t) IOPORT_PERIPHERAL_GPT1)
+#define SIG_CFG_GPT_DAC ((uint32_t) IOPORT_CFG_PERIPHERAL_PIN | (uint32_t) IOPORT_PERIPHERAL_GPT1)
+#define SIG_CFG_LOW_AB  ((uint32_t) IOPORT_CFG_DRIVE_MID | (uint32_t) IOPORT_CFG_PORT_DIRECTION_OUTPUT \
+                         | (uint32_t) IOPORT_CFG_PORT_OUTPUT_LOW)
+#define SIG_CFG_LOW_DAC ((uint32_t) IOPORT_CFG_PORT_DIRECTION_OUTPUT | (uint32_t) IOPORT_CFG_PORT_OUTPUT_LOW)
+
+volatile uint8_t g_pien            = 0U;  /* last PiEN level read          */
+volatile uint8_t g_signals_enabled = 0U;  /* 1 = LH/RH/DAC driving, 0 = low */
+static bsp_io_level_t g_pien_state = BSP_IO_LEVEL_LOW;
+
+static void signals_set_enabled(bool en)
+{
+    if (en)
+    {
+        R_IOPORT_PinCfg(&g_ioport_ctrl, BSP_IO_PORT_04_PIN_00, SIG_CFG_GPT_AB);  /* P400 RH */
+        R_IOPORT_PinCfg(&g_ioport_ctrl, BSP_IO_PORT_04_PIN_01, SIG_CFG_GPT_AB);  /* P401 LH */
+        R_IOPORT_PinCfg(&g_ioport_ctrl, BSP_IO_PORT_05_PIN_00, SIG_CFG_GPT_DAC); /* P500 DAC */
+    }
+    else
+    {
+        R_IOPORT_PinCfg(&g_ioport_ctrl, BSP_IO_PORT_04_PIN_00, SIG_CFG_LOW_AB);
+        R_IOPORT_PinCfg(&g_ioport_ctrl, BSP_IO_PORT_04_PIN_01, SIG_CFG_LOW_AB);
+        R_IOPORT_PinCfg(&g_ioport_ctrl, BSP_IO_PORT_05_PIN_00, SIG_CFG_LOW_DAC);
+    }
+    g_signals_enabled = en ? 1U : 0U;
+}
+
+static void pien_tick(void)
+{
+    bsp_io_level_t lvl;
+    R_IOPORT_PinRead(&g_ioport_ctrl, PI_EN, &lvl);
+    g_pien = (uint8_t) lvl;
+    if (lvl != g_pien_state)
+    {
+        g_pien_state = lvl;
+        signals_set_enabled(BSP_IO_LEVEL_HIGH == lvl);
+    }
+}
+
+/* ------------------------------------------------------------------------- *
+ * PiTreatEn (P111) -> RLY (P408): RLY is driven to the INVERSE of PiTreatEn.
+ * PiTreatEn LOW = Bipolar -> RLY HIGH; PiTreatEn HIGH = Monopolar -> RLY LOW.
+ * Straight (no debounce) on the 1 kHz tick. Always active (not gated by PiEN).
+ * ------------------------------------------------------------------------- */
+volatile uint8_t g_treaten = 0U;   /* last PiTreatEn level */
+volatile uint8_t g_rly     = 0U;   /* last RLY output (inverse) */
+
+static void treaten_tick(void)
+{
+    bsp_io_level_t t;
+    R_IOPORT_PinRead(&g_ioport_ctrl, PI_TREAT_EN, &t);
+    bsp_io_level_t r = (BSP_IO_LEVEL_HIGH == t) ? BSP_IO_LEVEL_LOW : BSP_IO_LEVEL_HIGH;
+    R_IOPORT_PinWrite(&g_ioport_ctrl, RLY, r);
+    g_treaten = (uint8_t) t;
+    g_rly     = (uint8_t) r;
+}
+
 /* Set both outputs to the same duty; LH at phase 0, RH at phase 180 deg. */
 static void pwm_set_duty(uint32_t pct)
 {
@@ -433,14 +608,31 @@ int main(void)
     }
     temp_os_tick();
 
-    /* PWM-to-DC ramp on P500 (GPT11). Its 1 kHz overflow ISR self-steps the DAC
-     * duty, debounces + forwards the footswitch (P410 -> P207) and mirrors the
-     * LM75 OS output (P409 -> P112). */
+    /* PiPWM duty measurement on P104 = GTIOC1B (GPT1 input capture). Runs always
+     * so the duty is available regardless of PiEN. */
+    R_GPT_Open(&g_cap_ctrl, &g_cap_cfg);
+    R_GPT_Start(&g_cap_ctrl);
+
+    /* Master enable baseline (PiEN/P200): mux LH/RH + PWM-DAC to their GPTs when
+     * enabled, else leave them GPIO-low. Done before the 1 kHz ISR starts so the
+     * pin re-mux (PFS writes) cannot race the ISR's own pien_tick. */
+    {
+        bsp_io_level_t pien;
+        R_IOPORT_PinRead(&g_ioport_ctrl, PI_EN, &pien);
+        g_pien_state = pien;
+        g_pien       = (uint8_t) pien;
+        signals_set_enabled(BSP_IO_LEVEL_HIGH == pien);
+    }
+
+    /* PWM-DAC (GPT11). Its 1 kHz overflow ISR sets the DAC duty from the measured
+     * PiPWM duty, runs the footswitch/Temp_OS/Sounder mirrors, and handles PiEN
+     * (signal gating) and PiTreatEn -> RLY. */
     R_GPT_Open(&g_dac_ctrl, &g_dac_cfg);
     R_GPT_Start(&g_dac_ctrl);
 
-    /* Sweep the shared duty 10/20/30/40% for testing; P106 toggles each step.
-     * Read the LM75 temperature roughly every 500 ms (one read per 50 steps). */
+    /* Sweep the shared LH/RH duty 10/20/30/40% for testing (only reaches the pins
+     * while PiEN is enabling them); P106 toggles each step. Read the LM75
+     * temperature roughly every 500 ms (one read per 50 steps). */
     static const uint32_t duty_pct[] = { 10U, 20U, 30U, 40U };
     uint32_t i = 0U;
     uint32_t temp_div = 0U;
