@@ -609,8 +609,12 @@ int main(void)
     temp_os_tick();
 
     /* PiPWM duty measurement on P104 = GTIOC1B (GPT1 input capture). Runs always
-     * so the duty is available regardless of PiEN. */
+     * so the duty is available regardless of PiEN. R_GPT_Enable is REQUIRED here:
+     * it programs the clear/capture event sources (GTCSR/GTICASR/GTICBSR) from the
+     * extended cfg -- R_GPT_Open/Start alone leave them zero, so without Enable the
+     * counter never clears and no edge ever triggers a capture. */
     R_GPT_Open(&g_cap_ctrl, &g_cap_cfg);
+    R_GPT_Enable(&g_cap_ctrl);
     R_GPT_Start(&g_cap_ctrl);
 
     /* Master enable baseline (PiEN/P200): mux LH/RH + PWM-DAC to their GPTs when

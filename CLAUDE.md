@@ -214,6 +214,16 @@ new machine. See `vendor/README.md`. The build still compiles the live
   doesn't gate the capture. Two new NVIC slots (5/6 = `gpt_capture_a_isr`/`_b_isr`,
   events `EVENT_GPT1_CAPTURE_COMPARE_A/B`). A staleness counter on the 1 kHz tick
   forces duty 0 if no edge arrives for 50 ms (safe when PiPWM is absent).
+  **`R_GPT_Enable()` is REQUIRED for capture (the bug that cost an afternoon).**
+  The clear/start/stop/capture event sources (GTCSR / GTSSR / GTPSR / GTICASR /
+  GTICBSR) are written by `R_GPT_Enable()`, NOT by `R_GPT_Open()`. `Open` + `Start`
+  alone leave them all zero, so the counter never clears (free-runs to ~2^31) and
+  no edge ever triggers a capture — `g_pipwm_period` freezes and duty reads 0.
+  GPT6/GPT11 don't need Enable because they use no event sources. Call sequence for
+  a capture channel: `R_GPT_Open` → `R_GPT_Enable` → `R_GPT_Start`. Verify on
+  target: `GTICASR` (GPT1 @ `0x40078124`) should read the capture-source bits
+  (e.g. `0x3000`), not 0; GPT1 `GTCNT` (`0x40078148`) should stay small (clearing
+  each period), not free-run.
 - **PiEN gating = runtime pin re-mux, NOT GPT stop.** To force LH/RH/PWM-DAC
   (P400/P401/P500) LOW on disable, the firmware `R_IOPORT_PinCfg`s those pins
   between their GPT function and `PORT_DIRECTION_OUTPUT|PORT_OUTPUT_LOW`; the GPT6/
