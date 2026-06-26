@@ -90,9 +90,13 @@ SWD wiring: **SWDIO→P108, SWCLK→P300, GND, VTref→3V3** (J-Link reports
    - `main.py` — J-Link upload now feeds the `.bin` to `loadbin` (was a `.hex`,
      which is wrong for `loadbin`).
 
-**Items 2 and 3 are outside the git repo** — they live in the installed
-PlatformIO packages and are lost on platform/framework reinstall or on another
-machine. If a clean build suddenly fails, re-apply them.
+**Items 2 and 3 live in the installed PlatformIO packages** (not where the build
+looks them up from), so they are lost on a platform/framework reinstall or on
+another machine. They are **snapshotted into `vendor/`** and kept in sync with
+`tools/sync_fsp_support.sh`: run `save` after editing any variant/builder file
+(then commit), and `restore` (+ `pio run -t clean`) after a clean install or on a
+new machine. See `vendor/README.md`. The build still compiles the live
+`~/.platformio` copies — `vendor/` is a tracked mirror, not the build input.
 
 ## Hard-won lessons / gotchas (don't rediscover these)
 
