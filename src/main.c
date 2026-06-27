@@ -24,13 +24,16 @@
 #include "r_iic_master.h"
 #include "vector_data.h"
 
-#define PWM_PERIOD_COUNTS    (40U)                     /* 20 MHz / 40 = 500 kHz */
-#define PWM_PHASE_OFFSET     (PWM_PERIOD_COUNTS / 2U)  /* 180 deg = 20 counts   */
+#define PWM_PERIOD_COUNTS    (240U)                    /* 120 MHz / 240 = 500 kHz */
+#define PWM_PHASE_OFFSET     (PWM_PERIOD_COUNTS / 2U)  /* 180 deg = 120 counts   */
 #define PWM_BASE_OFFSET      (1U)                      /* keep edges off count 0 */
 #define PWM_MAX_DUTY_PCT     (45U)                     /* hard duty ceiling      */
+#define PWM_MAX_DUTY_PM      (PWM_MAX_DUTY_PCT * 10U)  /* same, in per-mille (450) */
 #define PWM_STEP_MS          (10U)                     /* time at each duty step */
 
-#define PWM_DUTY_COUNTS(pct) ((PWM_PERIOD_COUNTS * (pct)) / 100U)
+/* Duty in per-mille of full scale (0..1000) -> counts, rounded to nearest. At a
+ * 240-count period (500 kHz @ 120 MHz) this resolves ~0.42% steps. */
+#define PWM_DUTY_COUNTS_PM(pm) (((PWM_PERIOD_COUNTS * (pm)) + 500U) / 1000U)
 
 #define GPT_LEADING          (GPT_IO_PIN_ONE_SHOT_LEADING_EDGE)
 #define GPT_TRAILING         (GPT_IO_PIN_ONE_SHOT_TRAILING_EDGE)
@@ -86,8 +89,7 @@ static const timer_cfg_t g_pwm_cfg =
  *   PCLKD = 20 MHz -> period 20000 counts = 1 kHz.
  *   0.1% of 20000 = 20 counts per step; 0..20000 = 0..100%.
  * ------------------------------------------------------------------------- */
-#define DAC_PERIOD_COUNTS    (20000U)  /* 20 MHz / 20000 = 1 kHz */
-#define DAC_STEP_COUNTS      (20U)     /* 0.1% of the period     */
+#define DAC_PERIOD_COUNTS    (120000U) /* 120 MHz / 120000 = 1 kHz */
 
 static gpt_instance_ctrl_t g_dac_ctrl;
 static volatile uint32_t   g_dac_duty = 0U;
@@ -139,8 +141,16 @@ static const timer_cfg_t g_dac_cfg =
  * the "_WHILE_GTIOCA_LOW/HIGH" variants so the (unconnected) GTIOC1A level is
  * irrelevant. Duty is computed continuously, independent of PiEN.
  * ------------------------------------------------------------------------- */
-#define DAC_MAX_DUTY_PCT     (100U)  /* X: PiPWM 100% maps to this DAC duty       */
-#define PIPWM_STALE_TICKS    (50U)   /* 50 ms with no edge -> duty treated as 0   */
+/* PiPWM duty -> HV-PSU control voltage -> PWM-DAC duty.
+ *   PiPWM 50..85% is the input range; it maps linearly to the HV-PSU control
+ *   voltage 0..(mode max). The PWM-DAC produces that voltage as a duty cycle,
+ *   where DAC 100% = HV_PSU_FULL_MV (5.0 V). Bipolar tops out at 2.5 V (DAC 50%)
+ *   at PiPWM 85%. (Monopolar is a stub = same as Bipolar for now.) */
+#define PIPWM_MIN_PERMILLE   (500U)   /* PiPWM 50% -> 0 V */
+#define PIPWM_MAX_PERMILLE   (850U)   /* PiPWM 85% -> mode max V */
+#define HV_PSU_FULL_MV       (5000U)  /* PWM-DAC 100% duty = 5.0 V */
+#define BIPOLAR_HV_MAX_MV    (2500U)  /* PiPWM 85% -> 2.5 V (Bipolar; Monopolar stub) */
+#define PIPWM_STALE_TICKS    (50U)    /* 50 ms with no edge -> duty treated as 0 */
 
 #define CAP_RISE  ((gpt_source_t) (GPT_SOURCE_GTIOCB_RISING_WHILE_GTIOCA_LOW  \
                                  | GPT_SOURCE_GTIOCB_RISING_WHILE_GTIOCA_HIGH))
@@ -223,10 +233,57 @@ static void temp_os_tick(void);
 static void sounder_tick(void);
 static void pien_tick(void);
 static void treaten_tick(void);
+static void pwm_set_duty(uint32_t duty_pm);  /* LH/RH duty in per-mille (0..1000) */
 
-/* Fires once per 1 kHz period. Sets the PWM-DAC duty from the measured PiPWM
- * duty (PiPWM 50..100% -> DAC 0..X%), then runs the polled mirrors and the
- * PiEN / PiTreatEn handling. */
+/* ------------------------------------------------------------------------- *
+ * Calibration curve: LH/RH phase-PWM duty vs HV-PSU control voltage.
+ *
+ * As the HV-PSU voltage rises the LH/RH duty must drop (45% -> 30%) to keep the
+ * RF output stable (avoid skipping). These breakpoints are the bench calibration
+ * (Bipolar); duty is in per-mille of full scale. Values between points are
+ * linearly interpolated, held flat past the table ends.
+ * (Monopolar currently reuses this table -- a stub until its own data exists.)
+ * ------------------------------------------------------------------------- */
+typedef struct { uint16_t hv_mv; uint16_t duty_pm; } lhrh_point_t;
+
+static const lhrh_point_t g_lhrh_curve_bipolar[] =
+{
+    {    0U, 450U },   /* <= 0.9 V -> 45.0% */
+    {  900U, 450U },
+    { 1000U, 420U },   /* 1.0 V -> 42.0% */
+    { 1100U, 400U },   /* 1.1 V -> 40.0% */
+    { 1500U, 350U },   /* 1.5 V -> 35.0% */
+    { 2000U, 300U },   /* 2.0 V -> 30.0% */
+    { 2500U, 300U },   /* >= 2.5 V -> 30.0% */
+};
+
+/* Linearly interpolate the LH/RH duty (per-mille) for a given HV-PSU mV. */
+static uint32_t lhrh_duty_pm(uint32_t hv_mv)
+{
+    const lhrh_point_t * t = g_lhrh_curve_bipolar;
+    uint32_t n = sizeof(g_lhrh_curve_bipolar) / sizeof(t[0]);
+
+    if (hv_mv <= t[0].hv_mv)      { return t[0].duty_pm; }
+    if (hv_mv >= t[n - 1U].hv_mv) { return t[n - 1U].duty_pm; }
+    for (uint32_t i = 1U; i < n; i++)
+    {
+        if (hv_mv <= t[i].hv_mv)
+        {
+            int32_t v0 = t[i - 1U].hv_mv, v1 = t[i].hv_mv;
+            int32_t d0 = t[i - 1U].duty_pm, d1 = t[i].duty_pm;
+            return (uint32_t) (d0 + ((d1 - d0) * ((int32_t) hv_mv - v0)) / (v1 - v0));
+        }
+    }
+    return t[n - 1U].duty_pm;
+}
+
+/* Debug snapshots of the derived levels (readable over J-Link). */
+volatile uint32_t g_hv_mv        = 0U;    /* HV-PSU control voltage (mV)    */
+volatile uint32_t g_lhrh_duty_pm = 450U;  /* applied LH/RH duty (per-mille) */
+
+/* Fires once per 1 kHz period. Derives the HV-PSU voltage from the measured
+ * PiPWM duty, sets the PWM-DAC duty (that voltage) and the LH/RH duty (from the
+ * calibration curve), then runs the polled mirrors and PiEN / PiTreatEn. */
 void pwm_dac_overflow_cb(timer_callback_args_t * p_args)
 {
     (void) p_args;
@@ -242,14 +299,22 @@ void pwm_dac_overflow_cb(timer_callback_args_t * p_args)
         g_pipwm_permille = 0U;
     }
 
-    /* Map PiPWM duty 50..100% (per-mille 500..1000) -> 0..X% of full scale. */
-    uint32_t d = g_pipwm_permille;
-    if (d < 500U)  { d = 500U; }
-    if (d > 1000U) { d = 1000U; }
-    uint32_t norm = (d - 500U) * 2U;          /* 0..1000 */
-    g_dac_duty = (uint32_t) (((uint64_t) norm * DAC_PERIOD_COUNTS * DAC_MAX_DUTY_PCT)
-                             / 100000U);
+    /* PiPWM 50..85% (per-mille 500..850) -> HV-PSU control voltage 0..mode-max mV.
+     * (Bipolar max = 2.5 V; Monopolar reuses the same range for now.) */
+    uint32_t pm = g_pipwm_permille;
+    if (pm < PIPWM_MIN_PERMILLE) { pm = PIPWM_MIN_PERMILLE; }
+    if (pm > PIPWM_MAX_PERMILLE) { pm = PIPWM_MAX_PERMILLE; }
+    uint32_t hv_mv = ((pm - PIPWM_MIN_PERMILLE) * BIPOLAR_HV_MAX_MV)
+                     / (PIPWM_MAX_PERMILLE - PIPWM_MIN_PERMILLE);
+    g_hv_mv = hv_mv;
+
+    /* PWM-DAC duty = that voltage as a fraction of full scale (DAC 100% = 5 V). */
+    g_dac_duty = (uint32_t) (((uint64_t) hv_mv * DAC_PERIOD_COUNTS) / HV_PSU_FULL_MV);
     R_GPT_DutyCycleSet(&g_dac_ctrl, g_dac_duty, GPT_IO_PIN_GTIOCA);
+
+    /* LH/RH duty from the stability calibration curve for this HV voltage. */
+    g_lhrh_duty_pm = lhrh_duty_pm(hv_mv);
+    pwm_set_duty(g_lhrh_duty_pm);
 
     footswitch_tick();
     temp_os_tick();
@@ -336,9 +401,10 @@ static const iic_master_extended_cfg_t g_lm75_ext =
 {
     .timeout_mode    = IIC_MASTER_TIMEOUT_MODE_SHORT,
     .timeout_scl_low = IIC_MASTER_TIMEOUT_SCL_LOW_ENABLED,
-    /* 100 kHz from IICphi = PCLKB/2 = 5 MHz: rate ~= 5MHz/((BRH+1)+(BRL+1)).
-     * BRH=23, BRL=25 -> ~100 kHz, low period > high (I2C-spec compliant). */
-    .clock_settings  = { .cks_value = 1U, .brh_value = 23U, .brl_value = 25U },
+    /* PCLKB = ICLK/2 = 60 MHz at 120 MHz. IICphi = PCLKB/2^cks = 60M/16 = 3.75 MHz
+     * (cks=4). rate ~= IICphi/((BRH+1)+(BRL+1)) = 3.75M/(18+19) = 101 kHz
+     * (tHIGH~4.8us, tLOW~5.1us, BRL>BRH -> I2C-spec compliant). */
+    .clock_settings  = { .cks_value = 4U, .brh_value = 17U, .brl_value = 18U },
 };
 
 void lm75_i2c_callback(i2c_master_callback_args_t * p_args);
@@ -568,14 +634,15 @@ static void treaten_tick(void)
     g_rly     = (uint8_t) r;
 }
 
-/* Set both outputs to the same duty; LH at phase 0, RH at phase 180 deg. */
-static void pwm_set_duty(uint32_t pct)
+/* Set both outputs to the same duty (per-mille of full scale); LH at phase 0,
+ * RH at phase 180 deg. Capped at PWM_MAX_DUTY_PM so the two pulses never overlap. */
+static void pwm_set_duty(uint32_t duty_pm)
 {
-    if (pct > PWM_MAX_DUTY_PCT)
+    if (duty_pm > PWM_MAX_DUTY_PM)
     {
-        pct = PWM_MAX_DUTY_PCT;
+        duty_pm = PWM_MAX_DUTY_PM;
     }
-    uint32_t d = PWM_DUTY_COUNTS(pct);
+    uint32_t d = PWM_DUTY_COUNTS_PM(duty_pm);
 
     /* LH (GTIOC6B): pulse [BASE, BASE + d]. */
     R_GPT_DutyCycleSet(&g_pwm_ctrl, PWM_BASE_OFFSET,     GPT_IO_PIN_GTIOCB | GPT_LEADING);
@@ -592,7 +659,7 @@ int main(void)
     R_IOPORT_Open(&g_ioport_ctrl, &g_bsp_pin_cfg);
 
     R_GPT_Open(&g_pwm_ctrl, &g_pwm_cfg);
-    pwm_set_duty(10U);              /* initial duty before the timer runs */
+    pwm_set_duty(PWM_MAX_DUTY_PM);  /* safe 45% (curve at 0 V) before the ISR runs */
     R_GPT_Start(&g_pwm_ctrl);
 
     /* Footswitch debounce baseline must be set before the 1 kHz ISR starts. */
@@ -634,19 +701,17 @@ int main(void)
     R_GPT_Open(&g_dac_ctrl, &g_dac_cfg);
     R_GPT_Start(&g_dac_ctrl);
 
-    /* Sweep the shared LH/RH duty 10/20/30/40% for testing (only reaches the pins
-     * while PiEN is enabling them); P106 toggles each step. Read the LM75
-     * temperature roughly every 500 ms (one read per 50 steps). */
-    static const uint32_t duty_pct[] = { 10U, 20U, 30U, 40U };
+    /* The 1 kHz ISR now drives the LH/RH and PWM-DAC duty from PiPWM + the
+     * calibration curve. The main loop just blinks the FAULT_LED heartbeat and
+     * reads the LM75 temperature roughly every 500 ms (one read per 50 toggles). */
     uint32_t i = 0U;
     uint32_t temp_div = 0U;
     while (1)
     {
-        pwm_set_duty(duty_pct[i]);
         R_IOPORT_PinWrite(&g_ioport_ctrl, FAULT_LED,
                           (i & 1U) ? BSP_IO_LEVEL_HIGH : BSP_IO_LEVEL_LOW);
         R_BSP_SoftwareDelay(PWM_STEP_MS, BSP_DELAY_UNITS_MILLISECONDS);
-        i = (i + 1U) & 3U;
+        i++;
 
         if ((FSP_SUCCESS == g_lm75_err) && (++temp_div >= 50U))
         {

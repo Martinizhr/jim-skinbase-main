@@ -23,9 +23,14 @@ polled + 20 ms-debounced inside that same 1 kHz GPT11 ISR (straight mirror). And
 **Pi master-control: PiEN (P200, CH9) gates LH/RH + PWM-DAC** (disabled → those
 pins held LOW via runtime GPIO re-mux, counters/heartbeat keep running; safe-off
 at boot); **PiPWM (P104=GTIOC1B, CH11) duty is measured by GPT1 input capture**
-and now drives the **PWM-DAC duty** (PiPWM 50–100 % → DAC 0–X %, X=100; sweep
-removed; no-edge-50 ms → 0); and **PiTreatEn (P111, CH8) → RLY (P408) inverse**
-(low/Bipolar→RLY high, high/Monopolar→RLY low). Also
+and drives the analog front-end: **PiPWM 50–85 % → HV-PSU 0–2.5 V → PWM-DAC
+0–50 %** (linear; 85 %→2.5 V→50 % DAC; DAC full scale 100 %=5 V), and the **LH/RH
+duty follows a bench calibration curve vs HV voltage** (45 %→30 % as V rises, to
+avoid RF skipping — see the curve in `src/main.c` / BOARD.md; the 10/20/30/40 %
+test sweep is gone). Monopolar reuses the Bipolar curve for now (stub). **Clock is
+now 120 MHz (PLL)** so 500 kHz PWM = 240 counts = ~0.42 % duty steps. And
+**PiTreatEn (P111, CH8) → RLY (P408) inverse** (low/Bipolar→RLY high,
+high/Monopolar→RLY low). Also
 an **LM75BD temperature sensor over I2C** (IIC ch1: SCL1_A=P205, SDA1_A=P206,
 addr 0x48, 100 kHz, `r_iic_master`): the firmware programs its OS output
 (comparator/active-low) + trip points (Tos=30 °C/Thyst=29 °C) and reads temp every
@@ -274,11 +279,27 @@ new machine. See `vendor/README.md`. The build still compiles the live
 
 ## Clock
 
-Conservative default: **ICLK = HOCO @ 20 MHz, no PLL, no external crystal**
-(matches the board's 20 MHz part and always boots). The board does have a 20 MHz
-crystal but it is not currently used. To go to 120 MHz, edit the variant
-`includes/ra_gen/bsp_clock_cfg.h` (PLL ×6 from HOCO) and keep `f_cpu` in sync —
-see `README.md`.
+**Current: 120 MHz from the PLL** (HOCO 20 MHz → PLL ×12 ÷2 = 120 MHz). ICLK =
+PCLKA = PCLKC = PCLKD = 120 MHz; PCLKB = FCLK = 60 MHz. PCLKD = 120 MHz gives the
+fine PWM duty resolution (500 kHz = 240 counts ≈ 0.42 %). HOCO is still the 20 MHz
+PLL source (OFS1 unchanged), and no external crystal is used.
+
+- **The PLL was pre-configured to 120 MHz; only the *source* select changed.**
+  `bsp_clock_cfg.h` already had `PLL_SOURCE=HOCO`, `PLL_MUL=×12`, `PLL_DIV=÷2`
+  and all the dividers right — going to 120 MHz was the one line
+  `BSP_CFG_CLOCK_SOURCE = BSP_CLOCKS_SOURCE_CLOCK_PLL` (was HOCO). FSP sets flash
+  wait-states / high-speed mode automatically. Keep `f_cpu` in
+  `boards/custom_ra6t1.json` in sync (120000000L).
+- **Anything clocked off PCLKD/PCLKB had to be recomputed** for 120/60 MHz: GPT
+  periods (LH/RH 240, PWM-DAC 120000, GPT1 capture counts ×6), and the I2C divider
+  (`cks=4, brh=17, brl=18` for 100 kHz at PCLKB 60 MHz).
+- **Verifying the live clock over J-Link:** `R_SYSTEM` base is **0x4001E000** (not
+  0x40047000). `SCKSCR` @0x4001E026 = `5` (PLL). `SCKDIVCR` @0x4001E020 fields:
+  PCKD[0] PCKC[4] PCKB[8] PCKA[12] BCK[16] **ICK[24] FCK[28]** (0=/1, 1=/2). Or
+  just read `SystemCoreClock` in RAM (= 120000000) and check the LED/PWM rates.
+  The software-delay LED runs ~5 % slow at 120 MHz (flash wait-states change the
+  loop cost; cosmetic — PWM/I2C are hardware-timed; re-tune
+  `BSP_DELAY_LOOP_CYCLES` if exact blink timing matters).
 
 ## Verifying behavior
 

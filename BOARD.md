@@ -5,7 +5,8 @@ R7FA6T1AD3CFM#AA0). This tracks what each MCU pin is connected to and how it is
 probed. Update this as more of the board is brought up.
 
 MCU facts: Cortex-M4F, 512 KB flash @ 0x0, 64 KB SRAM @ 0x1FFE0000, core clock
-20 MHz (internal HOCO). See `CLAUDE.md` for build/flash details.
+**120 MHz** (PLL ×12 ÷2 from the 20 MHz HOCO; PCLKD 120 MHz, PCLKB/FCLK 60 MHz).
+See `CLAUDE.md` for build/flash + clock details.
 
 ## Signal connections
 
@@ -68,22 +69,35 @@ J-Link (`PIDR 0x40040086` bit10 = P410, `PODR 0x40040040` bit7 = P207).
 - **Fault LED (P106)** — GPIO blink. Validated 5.00 Hz / 50% on the LA.
 - **Phase-shifted PWM (GPT channel 6 → P400/P401)** — two interleaved pulses
   that share one duty, with RH delayed 180° from LH (NOT complementary):
-  - 500 kHz (PCLKD 20 MHz, 40-count full cycle).
+  - 500 kHz (PCLKD 120 MHz, **240-count** full cycle → ~0.42 % duty resolution).
   - LH (GTIOC6B) pulse at phase 0; RH (GTIOC6A) the same-width pulse half a
-    period later (20-count offset).
+    period later (120-count offset).
   - GPT **one-shot pulse mode** (saw-wave) — lets each output's leading/trailing
     edge be placed independently (LH = GTCCRE/F, RH = GTCCRC/D).
-  - Duty shared and adjustable; sweeps 10/20/30/40% for testing. **Hard cap 45%**
-    (`PWM_MAX_DUTY_PCT`): at ≥50% the two same-duty pulses would overlap. No dead
-    time needed because they never overlap below 50%.
-  - Validated on the LA: 500 kHz, RH duty == LH duty, 0% overlap, RH lags LH by
-    ~180°, clean 10/20/30/40% plateaus.
+  - **Duty is set from the HV-PSU calibration curve** (below), not a fixed/swept
+    value. **Hard cap 45 %** (`PWM_MAX_DUTY_PM`): at ≥50 % the two pulses overlap;
+    staying below means no dead time needed.
 - **PWM-to-DC / PWM DAC (GPT channel 11 → P500)** — 1 kHz saw-wave PWM through an
-  RC low-pass = a DC level. Its duty is set each GPT11 counter-overflow (the 1 kHz
-  "tick" ISR, NVIC IRQ0) from the **measured PiPWM duty** (see the Pi master-control
-  block below), gated off (P500 low) when PiEN is disabled. (Originally it
-  self-swept 0→100 % for bring-up; that was replaced by the PiPWM mapping.)
-  Validated on the LA: PiPWM 74 % @ 1 kHz → P500 47.8 % @ 1 kHz.
+  RC low-pass = the **HV-PSU control voltage** (DAC 100 % duty = 5 V). Its duty is
+  set each GPT11 overflow (the 1 kHz "tick" ISR, NVIC IRQ0) from the measured
+  PiPWM duty; gated off (P500 low) when PiEN is disabled.
+- **HV-PSU control + LH/RH calibration (PiPWM → DAC + LH/RH duty).** PiPWM
+  **50–85 %** maps linearly to **HV-PSU 0–2.5 V = PWM-DAC 0–50 %** (PiPWM 85 % →
+  2.5 V → DAC 50 %; clamped to that range). As the HV voltage rises the LH/RH duty
+  must drop to keep the RF output stable; the **Bipolar** bench curve (Monopolar
+  reuses it for now) is interpolated from these breakpoints (`g_lhrh_curve_bipolar`
+  in `src/main.c`):
+
+  | HV-PSU V | PiPWM duty | PWM-DAC duty | LH/RH duty |
+  |---------:|-----------:|------------:|-----------:|
+  | 0.0–0.9  | 50–62.6 %  | 0–18 %      | 45 %       |
+  | 1.0      | 64.0 %     | 20 %        | 42 %       |
+  | 1.1      | 65.4 %     | 22 %        | 40 %       |
+  | 1.5      | 71.0 %     | 30 %        | 35 %       |
+  | 2.0      | 78.0 %     | 40 %        | 30 %       |
+  | 2.5      | 85.0 %     | 50 %        | 30 %       |
+
+  Read it live with `tools/pi_state.sh` (`PiPWM% → HV V, DAC%, LH/RH%`).
 - **Footswitch → Pi forwarding (P410 → P207)** — the footswitch input (P410,
   active-low) is mirrored onto Pi_Footswitch (P207) with **debounce**. P410 is
   polled inside the 1 kHz PWM-DAC ISR; a change is forwarded only after the level

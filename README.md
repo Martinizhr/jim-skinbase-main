@@ -3,7 +3,8 @@
 Firmware for a **custom board built around the Renesas R7FA6T1AD3CFM#AA0**
 (RA6T1 group, Arm Cortex‑M4F, 512 KB flash / 64 KB SRAM / 8 KB data flash,
 LQFP‑64). It boots **directly from the application at 0x0 — no bootloader**.
-Core clock is the internal **HOCO at 20 MHz** (crystal‑free; see Clock below).
+Core clock is **120 MHz** (PLL ×12 ÷2 from the internal 20 MHz HOCO, crystal‑free;
+see Clock below).
 
 This started as a P106 "hello‑world" blink and has grown into the analog
 front‑end controller for a Raspberry‑Pi‑driven treatment device.
@@ -17,8 +18,8 @@ channel assignments and **`CLAUDE.md`** for build details and hard‑won gotchas
 - **Fault LED (P106)** — heartbeat blink.
 - **LH/RH phase PWM (GPT6 → P401/P400)** — 500 kHz pair, same duty, RH 180° out
   of phase with LH (two interleaved pulses, ≤45 % duty, no overlap).
-- **PWM‑DAC (GPT11 → P500)** — 1 kHz PWM → RC low‑pass = a DC level; duty driven
-  by the measured PiPWM duty (below).
+- **PWM‑DAC (GPT11 → P500)** — 1 kHz PWM → RC low‑pass = the HV‑PSU control
+  voltage (DAC 100 % = 5 V); duty driven by the measured PiPWM duty (below).
 - **LM75BD temperature sensor (I2C, `r_iic_master`, IIC1 → P205/P206, addr 0x48)**
   — programs the OS over‑temp output + trip points, reads temperature; the OS
   line **Temp_OS (P409) is mirrored → Pi_Temp_OS (P112)**.
@@ -28,7 +29,9 @@ channel assignments and **`CLAUDE.md`** for build details and hard‑won gotchas
   - **PiEN (P200)** — master enable; gates LH/RH + PWM‑DAC (their pins are driven
     LOW when disabled; safe‑off at boot).
   - **PiPWM (P104 = GTIOC1B)** — incoming PWM whose duty is measured continuously
-    by GPT1 input capture; mapped **50–100 % → 0–X %** to set the PWM‑DAC duty.
+    by GPT1 input capture; **50–85 % → HV‑PSU 0–2.5 V → PWM‑DAC 0–50 %**, and the
+    **LH/RH duty follows a bench calibration curve vs HV voltage** (45 %→30 %; see
+    BOARD.md). Bipolar curve; Monopolar reuses it for now.
   - **PiTreatEn (P111) → RLY (P408)** — relay driven to the inverse of the mode
     line (low = Bipolar → RLY high; high = Monopolar → RLY low).
 
@@ -97,10 +100,12 @@ slots hold real ISR addresses (`xxd -s 0x40 firmware.bin`).
 
 ## Clock
 
-Conservative default: **ICLK = HOCO @ 20 MHz, no PLL, no external crystal** —
-boots regardless of whether the crystal is fitted. To run at **120 MHz**, edit
-`bsp_clock_cfg.h` in the variant (PLL ×6 from HOCO) and keep `f_cpu` in
-`boards/custom_ra6t1.json` in sync.
+**120 MHz from the PLL** (HOCO 20 MHz → ×12 ÷2). ICLK/PCLKA/PCLKC/PCLKD =
+120 MHz, PCLKB/FCLK = 60 MHz. PCLKD = 120 MHz gives the fine PWM duty resolution
+(500 kHz = 240 counts). The PLL was already configured in `bsp_clock_cfg.h`;
+selecting it is the one line `BSP_CFG_CLOCK_SOURCE = ..._PLL`, with `f_cpu` =
+120000000L kept in sync. Crystal‑free (HOCO is the PLL source). See `CLAUDE.md`
+for the recomputed timer/I2C dividers and how to verify the live clock.
 
 ## Documentation map
 
