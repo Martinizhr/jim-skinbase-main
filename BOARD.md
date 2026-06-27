@@ -108,6 +108,12 @@ J-Link (`PIDR 0x40040086` bit10 = P410, `PODR 0x40040040` bit7 = P207).
   | 2.0      | 78.6 %     | 40 %        | 30 %       |
   | 2.5–3.0  | 85.7–92.9 %| 50–60 %     | 30 %       |
   | 3.5      | 100.0 %    | 70 %        | 22 %       |
+
+  **Validated on the LA at 120 MHz** (Pi driving, both modes, ~59 % PiPWM):
+  Bipolar → LH/RH **45.0 % @ 500.6 kHz**, DAC 12.7 % @ 1 kHz; Monopolar → LH/RH
+  **35.0 % @ 500.7 kHz**, DAC 12.5 % @ 1 kHz. The mode tracks the Pi UI (with the
+  inverted P111 polarity) and the LH/RH duty steps per the curve; 500 kHz + exact
+  duties confirm the 240-count period and ~0.42 % resolution.
 - **Footswitch → Pi forwarding (P410 → P207)** — the footswitch input (P410,
   active-low) is mirrored onto Pi_Footswitch (P207) with **debounce**. P410 is
   polled inside the 1 kHz PWM-DAC ISR; a change is forwarded only after the level
