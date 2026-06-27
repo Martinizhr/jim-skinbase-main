@@ -831,7 +831,10 @@ int main(void)
 
     /* SCI2 UART debug console on P302(TX)/P301(RX) -> RS-232. Compute the 115200
      * baud divider for the live SCI clock, open, and print a banner. */
-    R_SCI_UART_BaudCalculate(UART_BAUD, true, 5000U, &g_uart_baud);
+    /* bitrate_modulation = false: at 120 MHz PCLKA the non-modulated BGDM setting
+     * hits 115200 within ~0.16%, and avoids the per-bit timing dither that a fixed-
+     * rate receiver (FTDI) mis-samples as garbage. */
+    R_SCI_UART_BaudCalculate(UART_BAUD, false, 5000U, &g_uart_baud);
     R_SCI_UART_Open(&g_uart_ctrl, &g_uart_cfg);
     uart_write("\r\nRA6T1 debug console (SCI2 @ 115200) up\r\n", 41U);
 
