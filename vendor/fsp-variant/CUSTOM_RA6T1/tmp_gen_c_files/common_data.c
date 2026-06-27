@@ -79,6 +79,10 @@ BSP_DONT_REMOVE const fsp_vector_t g_vector_table[BSP_ICU_VECTOR_MAX_ENTRIES] BS
     [4] = iic_master_eri_isr,       /* IIC1 ERI (Transfer error) */
     [5] = gpt_capture_a_isr,        /* GPT1 CAPTURE A (PiPWM rising/period) */
     [6] = gpt_capture_b_isr,        /* GPT1 CAPTURE B (PiPWM falling/high-time) */
+    [7] = sci_uart_rxi_isr,         /* SCI2 RXI (debug console) */
+    [8] = sci_uart_txi_isr,         /* SCI2 TXI (debug console) */
+    [9] = sci_uart_tei_isr,         /* SCI2 TEI (debug console) */
+    [10] = sci_uart_eri_isr,        /* SCI2 ERI (debug console) */
 };
 
 const bsp_interrupt_event_t g_interrupt_event_link_select[BSP_ICU_VECTOR_MAX_ENTRIES] =
@@ -90,4 +94,8 @@ const bsp_interrupt_event_t g_interrupt_event_link_select[BSP_ICU_VECTOR_MAX_ENT
     [4] = BSP_PRV_IELS_ENUM(EVENT_IIC1_ERI),               /* IIC1 ERI */
     [5] = BSP_PRV_IELS_ENUM(EVENT_GPT1_CAPTURE_COMPARE_A), /* GPT1 CAPTURE A */
     [6] = BSP_PRV_IELS_ENUM(EVENT_GPT1_CAPTURE_COMPARE_B), /* GPT1 CAPTURE B */
+    [7] = BSP_PRV_IELS_ENUM(EVENT_SCI2_RXI),               /* SCI2 RXI */
+    [8] = BSP_PRV_IELS_ENUM(EVENT_SCI2_TXI),               /* SCI2 TXI */
+    [9] = BSP_PRV_IELS_ENUM(EVENT_SCI2_TEI),               /* SCI2 TEI */
+    [10] = BSP_PRV_IELS_ENUM(EVENT_SCI2_ERI),              /* SCI2 ERI */
 };

@@ -80,7 +80,7 @@ else:
 if _mcu.startswith("ra6t1"):
     # Minimal driver set for a custom RA6T1 board (GPIO/blinky). Add more
     # r_* modules here (and their fsp_cfg headers in the variant) as needed.
-    sublibs_ra6t1 = ["r_ioport", "r_gpt", "r_iic_master"]
+    sublibs_ra6t1 = ["r_ioport", "r_gpt", "r_iic_master", "r_sci_uart"]
     src_filter.extend(["+<" + sublib + ">" for sublib in sublibs_ra6t1])
     env.Append(CPPPATH=[
         join(FRAMEWORK_DIR, "fsp", "src", "bsp", "mcu", "ra6t1"),

@@ -6,7 +6,7 @@
         #endif
 /* Number of interrupts allocated */
 #ifndef VECTOR_DATA_IRQ_COUNT
-#define VECTOR_DATA_IRQ_COUNT    (7)
+#define VECTOR_DATA_IRQ_COUNT    (11)
 #endif
 /* ISR prototypes */
 void gpt_counter_overflow_isr(void);
@@ -16,6 +16,10 @@ void iic_master_tei_isr(void);
 void iic_master_eri_isr(void);
 void gpt_capture_a_isr(void);
 void gpt_capture_b_isr(void);
+void sci_uart_rxi_isr(void);
+void sci_uart_txi_isr(void);
+void sci_uart_tei_isr(void);
+void sci_uart_eri_isr(void);
 
 /* Vector table allocations */
 #define VECTOR_NUMBER_GPT11_COUNTER_OVERFLOW ((IRQn_Type) 0) /* GPT11 COUNTER OVERFLOW (Overflow) */
@@ -32,6 +36,14 @@ void gpt_capture_b_isr(void);
 #define GPT1_CAPTURE_COMPARE_A_IRQn          ((IRQn_Type) 5) /* GPT1 CAPTURE A (PiPWM period/rising) */
 #define VECTOR_NUMBER_GPT1_CAPTURE_COMPARE_B ((IRQn_Type) 6) /* GPT1 CAPTURE B (PiPWM high-time/falling) */
 #define GPT1_CAPTURE_COMPARE_B_IRQn          ((IRQn_Type) 6) /* GPT1 CAPTURE B (PiPWM high-time/falling) */
+#define VECTOR_NUMBER_SCI2_RXI               ((IRQn_Type) 7) /* SCI2 RXI (debug console) */
+#define SCI2_RXI_IRQn                        ((IRQn_Type) 7) /* SCI2 RXI (debug console) */
+#define VECTOR_NUMBER_SCI2_TXI               ((IRQn_Type) 8) /* SCI2 TXI (debug console) */
+#define SCI2_TXI_IRQn                        ((IRQn_Type) 8) /* SCI2 TXI (debug console) */
+#define VECTOR_NUMBER_SCI2_TEI               ((IRQn_Type) 9) /* SCI2 TEI (debug console) */
+#define SCI2_TEI_IRQn                        ((IRQn_Type) 9) /* SCI2 TEI (debug console) */
+#define VECTOR_NUMBER_SCI2_ERI               ((IRQn_Type) 10) /* SCI2 ERI (debug console) */
+#define SCI2_ERI_IRQn                        ((IRQn_Type) 10) /* SCI2 ERI (debug console) */
 #ifdef __cplusplus
         }
         #endif

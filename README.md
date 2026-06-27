@@ -36,6 +36,10 @@ channel assignments and **`CLAUDE.md`** for build details and hard‑won gotchas
   - **PiTreatEn (P111) → RLY (P408)** — relay driven to the inverse of the mode
     line (Pi‑inverted polarity: **HIGH = Bipolar → RLY LOW; LOW = Monopolar →
     RLY HIGH**; RLY stays the electrical inverse of P111).
+- **Debug UART console (SCI ch2 → P302/P301)** — a 115200‑8N1 status line
+  (~every 250 ms) mirroring the live state (mode, PiPWM/HV/DAC/LH‑RH, temperature,
+  mirrors) out to a TRS3232ECDR → RS‑232, readable on a serial terminal without a
+  debugger.
 
 The footswitch/Temp_OS/Sounder mirrors, PiEN/PiTreatEn polling and the PWM‑DAC
 duty update all ride one **1 kHz GPT11 overflow "tick"**.

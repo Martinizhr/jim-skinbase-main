@@ -28,6 +28,8 @@ See `CLAUDE.md` for build/flash + clock details.
 | **PiEN** | **P200** | 27 | GPIO input | **CH9** | Master enable from Pi: **high = Enabled, low = Disabled**. NMI pin (NMI off) |
 | **PiPWM** | **P104** | 44 | **GTIOC1B** (GPT ch1) | **CH11** | PWM from Pi; duty measured by GPT1 input capture; not 5 V-tolerant |
 | **RLY** | **P408** | 15 | GPIO output | — (no probe) | Relay; driven to the **inverse** of PiTreatEn; 5 V-tolerant |
+| **Debug TX** | **P302** | 30 | **TXD2** (SCI ch2) | — | Debug console out → TRS3232ECDR → RS-232; 115200-8N1 |
+| **Debug RX** | **P301** | 31 | **RXD2** (SCI ch2) | — | Debug console in (wired, unused) |
 | SWDIO | P108 | 33 | SWD data (TMS/SWDIO) | — | J-Link debug |
 | SWCLK | P300 | 32 | SWD clock (TCK/SWCLK) | — | J-Link debug |
 | VTref | VCC | — | 3.3 V | — | J-Link senses target voltage here |
@@ -171,6 +173,16 @@ J-Link (`PIDR 0x40040086` bit10 = P410, `PODR 0x40040040` bit7 = P207).
     pull-downs so an undriven bus = Disabled / Bipolar. P104 is **not 5 V-tolerant**
     (Pi GPIO is 3.3 V → fine).
 
+- **Debug UART console (SCI ch2 → P302 TXD / P301 RXD → TRS3232ECDR → RS-232).**
+  Mirrors the J-Link debug state (the `pi_state.sh` / `temp_watch` values) as a
+  periodic **115200-8N1** ASCII status line (~every 250 ms) so it can be read on a
+  serial terminal — no debugger needed. TX-only in practice (RX wired, unused).
+  Line: `PiEN sig mode | PiPWM% HV mV DAC% LH/RH% RLY | T(°C) FS SND OS`, integer-
+  formatted (no float printf). Read it via the RS-232 / USB-serial adapter:
+  `stty -F /dev/ttyUSB0 115200 raw -echo && cat /dev/ttyUSB0`. (In a VM the
+  USB-serial adapter must be passed through first.) The 60/120 MHz SCI clock is
+  handled by `R_SCI_UART_BaudCalculate` at runtime, so the baud is exact.
+
 ## RA6T1 pin facts worth remembering
 
 - GPT GTIOC pins use PSEL `00011b` → FSP `IOPORT_PERIPHERAL_GPT1`.
@@ -194,6 +206,11 @@ J-Link (`PIDR 0x40040086` bit10 = P410, `PODR 0x40040040` bit7 = P207).
   - P111: IRQ4, GTIOC3A_A, SCK2/SCK9, RSPCKB_B (used as plain GPIO input)
   - P200: NMI only (used as plain GPIO input; NMI stays disabled)
   - P408: IRQ7, GTOWLO, GTIOC10B, RXD3/MISO3/SCL3, SCL0_B (plain GPIO out; 5 V tolerant)
+  - P302: IRQ5, GTOUUP, GTIOC4A, TXD2/MOSI2/SCK2, SSLB3_B (used: TXD2 debug TX)
+  - P301: IRQ6, AGTIO0, GTOULO, GTIOC4B, RXD2/MISO2/SCK2, SSLB2_B (used: RXD2 debug RX)
+- SCI (UART/SPI/simple-I2C) pins use PSEL `00100b` (even ch 0/2/4/6/8 →
+  `IOPORT_PERIPHERAL_SCI0_2_4_6_8`) or `00101b` (odd ch →
+  `IOPORT_PERIPHERAL_SCI1_3_5_7_9`). SCI2 (P301/P302) is the even group.
 - **All GPT channels 0–12 are 32-bit** (`BSP_FEATURE_GPT_32BIT_CHANNEL_MASK`), so
   GPT1 input capture at PCLKD/1 (50 ns) measures any PiPWM frequency without a
   prescaler. GPT capture sources are OR-able bitmasks — OR the `_WHILE_GTIOCA_LOW`

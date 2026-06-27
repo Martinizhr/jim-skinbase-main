@@ -22,7 +22,10 @@
 #include "hal_data.h"
 #include "r_gpt.h"
 #include "r_iic_master.h"
+#include "r_sci_uart.h"
 #include "vector_data.h"
+#include <stdio.h>
+#include <string.h>
 
 #define PWM_PERIOD_COUNTS    (240U)                    /* 120 MHz / 240 = 500 kHz */
 #define PWM_PHASE_OFFSET     (PWM_PERIOD_COUNTS / 2U)  /* 180 deg = 120 counts   */
@@ -677,6 +680,107 @@ static void pwm_set_duty(uint32_t duty_pm)
     R_GPT_DutyCycleSet(&g_pwm_ctrl, PWM_BASE_OFFSET + PWM_PHASE_OFFSET + d, GPT_IO_PIN_GTIOCA | GPT_TRAILING);
 }
 
+/* ------------------------------------------------------------------------- *
+ * SCI2 UART debug console: P302 = TXD2, P301 = RXD2 -> TRS3232ECDR -> RS-232.
+ *
+ * Mirrors the J-Link debug state (the pi_state.sh / temp_watch values) as a
+ * periodic ASCII status line at 115200-8N1, so it can be read on a serial
+ * terminal via the RS-232 / USB-serial adapter -- no debugger needed. TX-only in
+ * practice (RX wired but unused). Output is integer-formatted (no float printf).
+ * ------------------------------------------------------------------------- */
+#define UART_BAUD            (115200U)
+
+static sci_uart_instance_ctrl_t g_uart_ctrl;
+static baud_setting_t           g_uart_baud;   /* filled at runtime by BaudCalculate */
+static volatile bool            g_uart_tx_done = true;
+
+void uart_callback(uart_callback_args_t * p_args);
+
+static const sci_uart_extended_cfg_t g_uart_ext =
+{
+    .clock            = SCI_UART_CLOCK_INT,
+    .rx_edge_start    = SCI_UART_START_BIT_FALLING_EDGE,
+    .noise_cancel     = SCI_UART_NOISE_CANCELLATION_DISABLE,
+    .p_baud_setting   = &g_uart_baud,
+    .rx_fifo_trigger  = SCI_UART_RX_FIFO_TRIGGER_MAX,
+    .flow_control_pin = (bsp_io_port_pin_t) 0xFFFFU,   /* no flow control */
+    .flow_control     = SCI_UART_FLOW_CONTROL_RTS,
+    .rs485_setting    = { .enable = SCI_UART_RS485_DISABLE,
+                          .polarity = SCI_UART_RS485_DE_POLARITY_HIGH,
+                          .de_control_pin = (bsp_io_port_pin_t) 0xFFFFU },
+};
+
+static const uart_cfg_t g_uart_cfg =
+{
+    .channel   = 2,
+    .data_bits = UART_DATA_BITS_8,
+    .parity    = UART_PARITY_OFF,
+    .stop_bits = UART_STOP_BITS_1,
+    .rxi_ipl = 12, .rxi_irq = VECTOR_NUMBER_SCI2_RXI,
+    .txi_ipl = 12, .txi_irq = VECTOR_NUMBER_SCI2_TXI,
+    .tei_ipl = 12, .tei_irq = VECTOR_NUMBER_SCI2_TEI,
+    .eri_ipl = 12, .eri_irq = VECTOR_NUMBER_SCI2_ERI,
+    .p_transfer_rx = NULL,
+    .p_transfer_tx = NULL,
+    .p_callback    = uart_callback,
+    .p_context     = NULL,
+    .p_extend      = &g_uart_ext,
+};
+
+void uart_callback(uart_callback_args_t * p_args)
+{
+    if (UART_EVENT_TX_COMPLETE == p_args->event)
+    {
+        g_uart_tx_done = true;
+    }
+}
+
+/* Blocking write: the driver is interrupt-driven, so spin until TX_COMPLETE
+ * (with a guard so a misconfig can't hang the main loop forever). */
+static void uart_write(const char * s, uint32_t len)
+{
+    g_uart_tx_done = false;
+    if (FSP_SUCCESS != R_SCI_UART_Write(&g_uart_ctrl, (uint8_t const *) s, len))
+    {
+        g_uart_tx_done = true;
+        return;
+    }
+    for (uint32_t guard = 0U; (!g_uart_tx_done) && (guard < 5000000U); guard++)
+    {
+        /* wait for the transmit-complete callback */
+    }
+}
+
+/* Build and send one status line mirroring the J-Link debug globals. */
+static void uart_status_line(void)
+{
+    char buf[176];
+    uint32_t pp = g_pipwm_permille;       /* 0..1000 = 0..100.0% */
+    uint32_t dp = g_dac_duty / 120U;      /* DAC duty per-mille (120000 cnt = 1000) */
+    uint32_t lp = g_lhrh_duty_pm;         /* LH/RH per-mille */
+    int16_t  t10 = g_lm75_temp_c10;       /* 0.1 C */
+    int      ti = t10 / 10;
+    int      tf = t10 % 10; if (tf < 0) { tf = -tf; }
+
+    int n = snprintf(buf, sizeof(buf),
+        "PiEN=%u sig=%u mode=%s | PiPWM=%lu.%lu%% HV=%lumV DAC=%lu.%lu%% LH/RH=%lu.%lu%% RLY=%u "
+        "| T=%d.%dC FS=%u SND=%u OS=%u\r\n",
+        (unsigned) g_pien, (unsigned) g_signals_enabled,
+        g_treaten ? "MONO" : "BIPO",
+        (unsigned long) (pp / 10U), (unsigned long) (pp % 10U),
+        (unsigned long) g_hv_mv,
+        (unsigned long) (dp / 10U), (unsigned long) (dp % 10U),
+        (unsigned long) (lp / 10U), (unsigned long) (lp % 10U),
+        (unsigned) g_rly,
+        ti, tf,
+        (unsigned) g_fs_state, (unsigned) g_sounder, (unsigned) g_temp_os_in);
+
+    if (n > 0)
+    {
+        uart_write(buf, (uint32_t) ((n < (int) sizeof(buf)) ? n : (int) sizeof(buf) - 1));
+    }
+}
+
 int main(void)
 {
     /* Apply pin muxing (P400/P401 -> GTIOC6, P106 -> output). */
@@ -725,11 +829,18 @@ int main(void)
     R_GPT_Open(&g_dac_ctrl, &g_dac_cfg);
     R_GPT_Start(&g_dac_ctrl);
 
+    /* SCI2 UART debug console on P302(TX)/P301(RX) -> RS-232. Compute the 115200
+     * baud divider for the live SCI clock, open, and print a banner. */
+    R_SCI_UART_BaudCalculate(UART_BAUD, true, 5000U, &g_uart_baud);
+    R_SCI_UART_Open(&g_uart_ctrl, &g_uart_cfg);
+    uart_write("\r\nRA6T1 debug console (SCI2 @ 115200) up\r\n", 41U);
+
     /* The 1 kHz ISR now drives the LH/RH and PWM-DAC duty from PiPWM + the
-     * calibration curve. The main loop just blinks the FAULT_LED heartbeat and
-     * reads the LM75 temperature roughly every 500 ms (one read per 50 toggles). */
+     * calibration curve. The main loop blinks the FAULT_LED heartbeat, reads the
+     * LM75 temperature ~every 500 ms, and emits a UART status line ~every 250 ms. */
     uint32_t i = 0U;
     uint32_t temp_div = 0U;
+    uint32_t uart_div = 0U;
     while (1)
     {
         R_IOPORT_PinWrite(&g_ioport_ctrl, FAULT_LED,
@@ -741,6 +852,12 @@ int main(void)
         {
             temp_div = 0U;
             lm75_read_temperature();
+        }
+
+        if (++uart_div >= 25U)
+        {
+            uart_div = 0U;
+            uart_status_line();
         }
     }
 

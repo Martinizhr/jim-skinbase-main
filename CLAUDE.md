@@ -32,7 +32,11 @@ sweep is gone). **Clock is
 now 120 MHz (PLL)** so 500 kHz PWM = 240 counts = ~0.42 % duty steps. And
 **PiTreatEn (P111, CH8) → mode + RLY (P408)** — **Pi-inverted polarity: P111
 HIGH=Bipolar, LOW=Monopolar** (the Pi drives the line opposite to its UI label);
-RLY = electrical inverse of P111 (Bipolar→RLY low, Monopolar→RLY high). Also
+RLY = electrical inverse of P111 (Bipolar→RLY low, Monopolar→RLY high). And a
+**UART debug console on SCI ch2** (TXD2=P302, RXD2=P301 → TRS3232ECDR → RS-232,
+115200-8N1, `r_sci_uart`): a periodic status line (~250 ms) mirroring the J-Link
+debug globals, so the state is readable on a serial terminal without a debugger.
+Also
 an **LM75BD temperature sensor over I2C** (IIC ch1: SCL1_A=P205, SDA1_A=P206,
 addr 0x48, 100 kHz, `r_iic_master`): the firmware programs its OS output
 (comparator/active-low) + trip points (Tos=30 °C/Thyst=29 °C) and reads temp every
@@ -278,6 +282,21 @@ new machine. See `vendor/README.md`. The build still compiles the live
 - **Datasheets/UMs live in `docs/`** (checked into the repo): RA6T1 datasheet
   (R01DS0339), RA6T1 User's Manual (R01UH0897), LM75B datasheet. Put every new
   part's datasheet there.
+- **SCI2 UART debug console (`r_sci_uart`, P302=TXD2 / P301=RXD2).** Even SCI
+  channels (0/2/4/6/8) use PSEL `00100b` = `IOPORT_PERIPHERAL_SCI0_2_4_6_8`. Four
+  NVIC slots (RXI/TXI/TEI/ERI) = g_vector_table slots 7–10 with the
+  `EVENT_SCI2_*` events + `VECTOR_NUMBER_SCI2_*` macros + `sci_uart_*_isr`
+  prototypes (same archive-pull rules as I2C/GPT). **Baud is set at runtime** with
+  `R_SCI_UART_BaudCalculate(115200, true, 5000, &baud)` — it reads the live SCI
+  clock (`R_FSP_SystemClockHzGet`), so it's correct at 120 MHz with no hand-calc;
+  point the extended cfg's `p_baud_setting` at that RAM struct. `R_SCI_UART_Write`
+  is interrupt-driven → spin on a `done` flag set in the callback
+  (`UART_EVENT_TX_COMPLETE`), with a guard so a misconfig can't hang the loop.
+  Status line is **integer-formatted** (no `%f`) to avoid pulling float printf.
+  **Validate** by reading `/dev/ttyUSB*` (`stty -F /dev/ttyUSB0 115200 raw -echo;
+  cat`) — note a VM must pass the USB-serial adapter through first — or capture
+  P302 on the LA and use sigrok's UART decoder. The LED still blinking (~50 Hz)
+  proves the main loop isn't stuck in the TX wait.
 
 ## Clock
 
@@ -325,9 +344,9 @@ PLL source (OFS1 unchanged), and no external crystal is used.
   live LM75BD reading (Ctrl-C to stop). It polls the on-chip `g_lm75_temp_c10`
   global over the J-Link — no UART needed — and re-derives the symbol address from
   `firmware.elf` each launch, so it survives rebuilds. Each sample opens its own
-  J-Link session (~0.5 s), so stop it before flashing. (There is no serial/UART
-  output in the firmware yet; if `pio device monitor` logs are wanted, add an SCI
-  UART printf and wire TX to a USB-serial adapter or the J-Link VCOM line.)
+  J-Link session (~0.5 s), so stop it before flashing. (The same values are also
+  streamed over the **SCI2 UART console** at 115200-8N1 on P302 — see the UART
+  gotcha — readable on a serial terminal without J-Link.)
 - **Live Pi-control state:** `tools/pi_state.sh [interval_s]` decodes the
   Pi-driven control globals over J-Link — PiEN/`g_signals_enabled`,
   PiPWM duty + frequency (`g_pipwm_permille`/`g_pipwm_period`) → PWM-DAC duty
