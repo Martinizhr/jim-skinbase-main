@@ -30,8 +30,9 @@ bench calibration curve vs HV voltage** (Bipolar 45 %→30 %, Monopolar 35 %→2
 avoid RF skipping — curves in `src/main.c` / BOARD.md; the 10/20/30/40 % test
 sweep is gone). **Clock is
 now 120 MHz (PLL)** so 500 kHz PWM = 240 counts = ~0.42 % duty steps. And
-**PiTreatEn (P111, CH8) → RLY (P408) inverse** (low/Bipolar→RLY high,
-high/Monopolar→RLY low). Also
+**PiTreatEn (P111, CH8) → mode + RLY (P408)** — **Pi-inverted polarity: P111
+HIGH=Bipolar, LOW=Monopolar** (the Pi drives the line opposite to its UI label);
+RLY = electrical inverse of P111 (Bipolar→RLY low, Monopolar→RLY high). Also
 an **LM75BD temperature sensor over I2C** (IIC ch1: SCL1_A=P205, SDA1_A=P206,
 addr 0x48, 100 kHz, `r_iic_master`): the firmware programs its OS output
 (comparator/active-low) + trip points (Tos=30 °C/Thyst=29 °C) and reads temp every

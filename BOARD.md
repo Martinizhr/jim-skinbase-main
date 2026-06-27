@@ -24,7 +24,7 @@ See `CLAUDE.md` for build/flash + clock details.
 | **Pi_Temp_OS** | **P112** | 37 | GPIO output | **CH12** | To Raspberry Pi; mirrors Temp_OS (P409) |
 | **PiSounder** | **P101** | 47 | GPIO input | **CH10** | Sounder command from Raspberry Pi; drive via LA **PWM2** for test |
 | **Sounder** | **P407** | 16 | GPIO output | — | Drives the buzzer; mirrors PiSounder (P101); idle low; 5 V-tolerant |
-| **PiTreatEn** | **P111** | 36 | GPIO input | **CH8** | Mode from Pi: **low = Bipolar, high = Monopolar**. RLY = its inverse |
+| **PiTreatEn** | **P111** | 36 | GPIO input | **CH8** | Mode from Pi (Pi-inverted): **HIGH = Bipolar, LOW = Monopolar**. RLY = its electrical inverse |
 | **PiEN** | **P200** | 27 | GPIO input | **CH9** | Master enable from Pi: **high = Enabled, low = Disabled**. NMI pin (NMI off) |
 | **PiPWM** | **P104** | 44 | **GTIOC1B** (GPT ch1) | **CH11** | PWM from Pi; duty measured by GPT1 input capture; not 5 V-tolerant |
 | **RLY** | **P408** | 15 | GPIO output | — (no probe) | Relay; driven to the **inverse** of PiTreatEn; 5 V-tolerant |
@@ -88,7 +88,7 @@ J-Link (`PIDR 0x40040086` bit10 = P410, `PODR 0x40040040` bit7 = P207).
   curves `g_lhrh_curve_bipolar` / `g_lhrh_curve_monopolar` in `src/main.c`). Read
   live with `tools/pi_state.sh` (`mode | PiPWM% → HV V, DAC%, LH/RH%`).
 
-  **Bipolar (PiTreatEn LOW): PiPWM 50–85 % → HV 0–2.5 V → DAC 0–50 %.**
+  **Bipolar (PiTreatEn HIGH → RLY LOW): PiPWM 50–85 % → HV 0–2.5 V → DAC 0–50 %.**
 
   | HV-PSU V | PiPWM duty | PWM-DAC duty | LH/RH duty |
   |---------:|-----------:|------------:|-----------:|
@@ -99,7 +99,7 @@ J-Link (`PIDR 0x40040086` bit10 = P410, `PODR 0x40040040` bit7 = P207).
   | 2.0      | 78.0 %     | 40 %        | 30 %       |
   | 2.5      | 85.0 %     | 50 %        | 30 %       |
 
-  **Monopolar (PiTreatEn HIGH): PiPWM 50–100 % → HV 0–3.5 V → DAC 0–70 %** (capped
+  **Monopolar (PiTreatEn LOW → RLY HIGH): PiPWM 50–100 % → HV 0–3.5 V → DAC 0–70 %** (capped
   at 3.5 V, the bench upper stress limit).
 
   | HV-PSU V | PiPWM duty | PWM-DAC duty | LH/RH duty |

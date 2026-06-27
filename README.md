@@ -34,7 +34,8 @@ channel assignments and **`CLAUDE.md`** for build details and hard‑won gotchas
     **LH/RH duty follows a per‑mode bench calibration curve vs HV voltage**
     (Bipolar 45 %→30 %, Monopolar 35 %→22 %; see BOARD.md).
   - **PiTreatEn (P111) → RLY (P408)** — relay driven to the inverse of the mode
-    line (low = Bipolar → RLY high; high = Monopolar → RLY low).
+    line (Pi‑inverted polarity: **HIGH = Bipolar → RLY LOW; LOW = Monopolar →
+    RLY HIGH**; RLY stays the electrical inverse of P111).
 
 The footswitch/Temp_OS/Sounder mirrors, PiEN/PiTreatEn polling and the PWM‑DAC
 duty update all ride one **1 kHz GPT11 overflow "tick"**.

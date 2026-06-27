@@ -295,7 +295,7 @@ static uint32_t lhrh_duty_pm(uint32_t hv_mv, uint8_t monopolar)
 /* Debug snapshots of the derived levels (readable over J-Link). g_treaten is the
  * active mode (1 = Monopolar); defined here because the 1 kHz callback below uses
  * it to pick the per-mode mapping. It is updated each tick by treaten_tick(). */
-volatile uint8_t  g_treaten      = 0U;    /* 1 = Monopolar (PiTreatEn high) */
+volatile uint8_t  g_treaten      = 0U;    /* 1 = Monopolar (P111 LOW; Pi-inverted) */
 volatile uint32_t g_hv_mv        = 0U;    /* HV-PSU control voltage (mV)    */
 volatile uint32_t g_lhrh_duty_pm = 450U;  /* applied LH/RH duty (per-mille) */
 
@@ -319,7 +319,7 @@ void pwm_dac_overflow_cb(timer_callback_args_t * p_args)
 
     /* PiPWM -> HV-PSU control voltage, using the active mode's input range and
      * max (Bipolar 50-85% -> 0-2.5 V; Monopolar 50-100% -> 0-3.5 V). g_treaten is
-     * 1 in Monopolar (PiTreatEn high); it lags one tick, which is harmless. */
+     * 1 in Monopolar (P111 LOW); it lags one tick, which is harmless. */
     uint32_t pm_max = g_treaten ? MONOPOLAR_PIPWM_MAX_PERMILLE : BIPOLAR_PIPWM_MAX_PERMILLE;
     uint32_t hv_max = g_treaten ? MONOPOLAR_HV_MAX_MV          : BIPOLAR_HV_MAX_MV;
     uint32_t pm = g_pipwm_permille;
@@ -638,8 +638,11 @@ static void pien_tick(void)
 }
 
 /* ------------------------------------------------------------------------- *
- * PiTreatEn (P111) -> RLY (P408): RLY is driven to the INVERSE of PiTreatEn.
- * PiTreatEn LOW = Bipolar -> RLY HIGH; PiTreatEn HIGH = Monopolar -> RLY LOW.
+ * PiTreatEn (P111) -> treatment mode + RLY (P408).
+ * POLARITY (the Pi drives P111 inverted from the first spec, matching its UI):
+ *   **P111 HIGH = Bipolar, P111 LOW = Monopolar.**
+ * RLY is the electrical INVERSE of P111 (hardware requirement, per the Pi side):
+ *   Bipolar (P111 high) -> RLY LOW;  Monopolar (P111 low) -> RLY HIGH.
  * Straight (no debounce) on the 1 kHz tick. Always active (not gated by PiEN).
  * ------------------------------------------------------------------------- */
 /* g_treaten is defined earlier (the 1 kHz callback needs it); just g_rly here. */
@@ -650,8 +653,8 @@ static void treaten_tick(void)
     bsp_io_level_t t;
     R_IOPORT_PinRead(&g_ioport_ctrl, PI_TREAT_EN, &t);
     bsp_io_level_t r = (BSP_IO_LEVEL_HIGH == t) ? BSP_IO_LEVEL_LOW : BSP_IO_LEVEL_HIGH;
-    R_IOPORT_PinWrite(&g_ioport_ctrl, RLY, r);
-    g_treaten = (uint8_t) t;
+    R_IOPORT_PinWrite(&g_ioport_ctrl, RLY, r);             /* RLY = inverse(P111) */
+    g_treaten = (BSP_IO_LEVEL_LOW == t) ? 1U : 0U;         /* 1 = Monopolar (P111 LOW) */
     g_rly     = (uint8_t) r;
 }
 
