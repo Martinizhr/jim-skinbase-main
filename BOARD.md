@@ -81,12 +81,14 @@ J-Link (`PIDR 0x40040086` bit10 = P410, `PODR 0x40040040` bit7 = P207).
   RC low-pass = the **HV-PSU control voltage** (DAC 100 % duty = 5 V). Its duty is
   set each GPT11 overflow (the 1 kHz "tick" ISR, NVIC IRQ0) from the measured
   PiPWM duty; gated off (P500 low) when PiEN is disabled.
-- **HV-PSU control + LH/RH calibration (PiPWM → DAC + LH/RH duty).** PiPWM
-  **50–85 %** maps linearly to **HV-PSU 0–2.5 V = PWM-DAC 0–50 %** (PiPWM 85 % →
-  2.5 V → DAC 50 %; clamped to that range). As the HV voltage rises the LH/RH duty
-  must drop to keep the RF output stable; the **Bipolar** bench curve (Monopolar
-  reuses it for now) is interpolated from these breakpoints (`g_lhrh_curve_bipolar`
-  in `src/main.c`):
+- **HV-PSU control + LH/RH calibration (PiPWM → DAC + LH/RH duty).** PiPWM maps
+  linearly to the HV-PSU control voltage (= PWM-DAC level; DAC 100 % = 5 V), and
+  the LH/RH duty drops as the HV voltage rises to keep the RF output stable. Both
+  the input range and the curve are **per treatment mode** (PiTreatEn → `g_treaten`;
+  curves `g_lhrh_curve_bipolar` / `g_lhrh_curve_monopolar` in `src/main.c`). Read
+  live with `tools/pi_state.sh` (`mode | PiPWM% → HV V, DAC%, LH/RH%`).
+
+  **Bipolar (PiTreatEn LOW): PiPWM 50–85 % → HV 0–2.5 V → DAC 0–50 %.**
 
   | HV-PSU V | PiPWM duty | PWM-DAC duty | LH/RH duty |
   |---------:|-----------:|------------:|-----------:|
@@ -97,7 +99,15 @@ J-Link (`PIDR 0x40040086` bit10 = P410, `PODR 0x40040040` bit7 = P207).
   | 2.0      | 78.0 %     | 40 %        | 30 %       |
   | 2.5      | 85.0 %     | 50 %        | 30 %       |
 
-  Read it live with `tools/pi_state.sh` (`PiPWM% → HV V, DAC%, LH/RH%`).
+  **Monopolar (PiTreatEn HIGH): PiPWM 50–100 % → HV 0–3.5 V → DAC 0–70 %** (capped
+  at 3.5 V, the bench upper stress limit).
+
+  | HV-PSU V | PiPWM duty | PWM-DAC duty | LH/RH duty |
+  |---------:|-----------:|------------:|-----------:|
+  | 0.0–1.5  | 50–71.4 %  | 0–30 %      | 35 %       |
+  | 2.0      | 78.6 %     | 40 %        | 30 %       |
+  | 2.5–3.0  | 85.7–92.9 %| 50–60 %     | 30 %       |
+  | 3.5      | 100.0 %    | 70 %        | 22 %       |
 - **Footswitch → Pi forwarding (P410 → P207)** — the footswitch input (P410,
   active-low) is mirrored onto Pi_Footswitch (P207) with **debounce**. P410 is
   polled inside the 1 kHz PWM-DAC ISR; a change is forwarded only after the level

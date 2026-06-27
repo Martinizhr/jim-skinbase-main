@@ -29,9 +29,10 @@ channel assignments and **`CLAUDE.md`** for build details and hard‑won gotchas
   - **PiEN (P200)** — master enable; gates LH/RH + PWM‑DAC (their pins are driven
     LOW when disabled; safe‑off at boot).
   - **PiPWM (P104 = GTIOC1B)** — incoming PWM whose duty is measured continuously
-    by GPT1 input capture; **50–85 % → HV‑PSU 0–2.5 V → PWM‑DAC 0–50 %**, and the
-    **LH/RH duty follows a bench calibration curve vs HV voltage** (45 %→30 %; see
-    BOARD.md). Bipolar curve; Monopolar reuses it for now.
+    by GPT1 input capture and mapped (**per mode**) to the HV‑PSU voltage = PWM‑DAC
+    duty: Bipolar **50–85 % → 0–2.5 V**, Monopolar **50–100 % → 0–3.5 V**. The
+    **LH/RH duty follows a per‑mode bench calibration curve vs HV voltage**
+    (Bipolar 45 %→30 %, Monopolar 35 %→22 %; see BOARD.md).
   - **PiTreatEn (P111) → RLY (P408)** — relay driven to the inverse of the mode
     line (low = Bipolar → RLY high; high = Monopolar → RLY low).
 

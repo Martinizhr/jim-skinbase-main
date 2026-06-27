@@ -23,11 +23,12 @@ polled + 20 ms-debounced inside that same 1 kHz GPT11 ISR (straight mirror). And
 **Pi master-control: PiEN (P200, CH9) gates LH/RH + PWM-DAC** (disabled → those
 pins held LOW via runtime GPIO re-mux, counters/heartbeat keep running; safe-off
 at boot); **PiPWM (P104=GTIOC1B, CH11) duty is measured by GPT1 input capture**
-and drives the analog front-end: **PiPWM 50–85 % → HV-PSU 0–2.5 V → PWM-DAC
-0–50 %** (linear; 85 %→2.5 V→50 % DAC; DAC full scale 100 %=5 V), and the **LH/RH
-duty follows a bench calibration curve vs HV voltage** (45 %→30 % as V rises, to
-avoid RF skipping — see the curve in `src/main.c` / BOARD.md; the 10/20/30/40 %
-test sweep is gone). Monopolar reuses the Bipolar curve for now (stub). **Clock is
+and drives the analog front-end with **per-mode** mapping (PiTreatEn): **Bipolar
+PiPWM 50–85 % → HV 0–2.5 V → DAC 0–50 %**; **Monopolar PiPWM 50–100 % → HV 0–3.5 V
+→ DAC 0–70 %** (DAC full scale 100 %=5 V). The **LH/RH duty follows a per-mode
+bench calibration curve vs HV voltage** (Bipolar 45 %→30 %, Monopolar 35 %→22 %, to
+avoid RF skipping — curves in `src/main.c` / BOARD.md; the 10/20/30/40 % test
+sweep is gone). **Clock is
 now 120 MHz (PLL)** so 500 kHz PWM = 240 counts = ~0.42 % duty steps. And
 **PiTreatEn (P111, CH8) → RLY (P408) inverse** (low/Bipolar→RLY high,
 high/Monopolar→RLY low). Also

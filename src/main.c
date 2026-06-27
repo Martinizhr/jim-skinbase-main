@@ -141,15 +141,18 @@ static const timer_cfg_t g_dac_cfg =
  * the "_WHILE_GTIOCA_LOW/HIGH" variants so the (unconnected) GTIOC1A level is
  * irrelevant. Duty is computed continuously, independent of PiEN.
  * ------------------------------------------------------------------------- */
-/* PiPWM duty -> HV-PSU control voltage -> PWM-DAC duty.
- *   PiPWM 50..85% is the input range; it maps linearly to the HV-PSU control
- *   voltage 0..(mode max). The PWM-DAC produces that voltage as a duty cycle,
- *   where DAC 100% = HV_PSU_FULL_MV (5.0 V). Bipolar tops out at 2.5 V (DAC 50%)
- *   at PiPWM 85%. (Monopolar is a stub = same as Bipolar for now.) */
-#define PIPWM_MIN_PERMILLE   (500U)   /* PiPWM 50% -> 0 V */
-#define PIPWM_MAX_PERMILLE   (850U)   /* PiPWM 85% -> mode max V */
-#define HV_PSU_FULL_MV       (5000U)  /* PWM-DAC 100% duty = 5.0 V */
-#define BIPOLAR_HV_MAX_MV    (2500U)  /* PiPWM 85% -> 2.5 V (Bipolar; Monopolar stub) */
+/* PiPWM duty -> HV-PSU control voltage -> PWM-DAC duty. The PiPWM input range
+ * maps linearly to the HV-PSU control voltage 0..(mode max). The PWM-DAC produces
+ * that voltage as a duty cycle, where DAC 100% = HV_PSU_FULL_MV (5.0 V). The
+ * range is MODE-DEPENDENT (PiTreatEn): Bipolar uses PiPWM 50-85% -> 0-2.5 V (DAC
+ * 0-50%); Monopolar uses PiPWM 50-100% -> 0-3.5 V (DAC 0-70%), hard-capped at
+ * 3.5 V (the bench upper stress limit). */
+#define PIPWM_MIN_PERMILLE        (500U)   /* PiPWM 50% -> 0 V (both modes) */
+#define HV_PSU_FULL_MV            (5000U)  /* PWM-DAC 100% duty = 5.0 V */
+#define BIPOLAR_PIPWM_MAX_PERMILLE  (850U)  /* Bipolar:  PiPWM 85%  -> ... */
+#define BIPOLAR_HV_MAX_MV           (2500U) /*           ... 2.5 V (DAC 50%) */
+#define MONOPOLAR_PIPWM_MAX_PERMILLE (1000U) /* Monopolar: PiPWM 100% -> ... */
+#define MONOPOLAR_HV_MAX_MV         (3500U) /*           ... 3.5 V (DAC 70%) */
 #define PIPWM_STALE_TICKS    (50U)    /* 50 ms with no edge -> duty treated as 0 */
 
 #define CAP_RISE  ((gpt_source_t) (GPT_SOURCE_GTIOCB_RISING_WHILE_GTIOCA_LOW  \
@@ -238,14 +241,14 @@ static void pwm_set_duty(uint32_t duty_pm);  /* LH/RH duty in per-mille (0..1000
 /* ------------------------------------------------------------------------- *
  * Calibration curve: LH/RH phase-PWM duty vs HV-PSU control voltage.
  *
- * As the HV-PSU voltage rises the LH/RH duty must drop (45% -> 30%) to keep the
- * RF output stable (avoid skipping). These breakpoints are the bench calibration
- * (Bipolar); duty is in per-mille of full scale. Values between points are
+ * As the HV-PSU voltage rises the LH/RH duty must drop to keep the RF output
+ * stable (avoid skipping). Each treatment mode (PiTreatEn) has its own bench
+ * calibration; duty is in per-mille of full scale. Values between points are
  * linearly interpolated, held flat past the table ends.
- * (Monopolar currently reuses this table -- a stub until its own data exists.)
  * ------------------------------------------------------------------------- */
 typedef struct { uint16_t hv_mv; uint16_t duty_pm; } lhrh_point_t;
 
+/* Bipolar (PiTreatEn LOW): 45% -> 30% over 0..2.5 V. */
 static const lhrh_point_t g_lhrh_curve_bipolar[] =
 {
     {    0U, 450U },   /* <= 0.9 V -> 45.0% */
@@ -257,11 +260,23 @@ static const lhrh_point_t g_lhrh_curve_bipolar[] =
     { 2500U, 300U },   /* >= 2.5 V -> 30.0% */
 };
 
-/* Linearly interpolate the LH/RH duty (per-mille) for a given HV-PSU mV. */
-static uint32_t lhrh_duty_pm(uint32_t hv_mv)
+/* Monopolar (PiTreatEn HIGH): 35% -> 22% over 0..3.5 V. */
+static const lhrh_point_t g_lhrh_curve_monopolar[] =
 {
-    const lhrh_point_t * t = g_lhrh_curve_bipolar;
-    uint32_t n = sizeof(g_lhrh_curve_bipolar) / sizeof(t[0]);
+    {    0U, 350U },   /* <= 1.5 V -> 35.0% */
+    { 1500U, 350U },
+    { 2000U, 300U },   /* 2.0 V -> 30.0% */
+    { 3000U, 300U },   /* 3.0 V -> 30.0% */
+    { 3500U, 220U },   /* >= 3.5 V -> 22.0% (stress limit) */
+};
+
+/* Linearly interpolate the LH/RH duty (per-mille) for a given HV-PSU mV, using
+ * the calibration curve for the active mode (monopolar != 0 -> Monopolar). */
+static uint32_t lhrh_duty_pm(uint32_t hv_mv, uint8_t monopolar)
+{
+    const lhrh_point_t * t = monopolar ? g_lhrh_curve_monopolar : g_lhrh_curve_bipolar;
+    uint32_t n = monopolar ? (sizeof(g_lhrh_curve_monopolar) / sizeof(t[0]))
+                           : (sizeof(g_lhrh_curve_bipolar)  / sizeof(t[0]));
 
     if (hv_mv <= t[0].hv_mv)      { return t[0].duty_pm; }
     if (hv_mv >= t[n - 1U].hv_mv) { return t[n - 1U].duty_pm; }
@@ -277,7 +292,10 @@ static uint32_t lhrh_duty_pm(uint32_t hv_mv)
     return t[n - 1U].duty_pm;
 }
 
-/* Debug snapshots of the derived levels (readable over J-Link). */
+/* Debug snapshots of the derived levels (readable over J-Link). g_treaten is the
+ * active mode (1 = Monopolar); defined here because the 1 kHz callback below uses
+ * it to pick the per-mode mapping. It is updated each tick by treaten_tick(). */
+volatile uint8_t  g_treaten      = 0U;    /* 1 = Monopolar (PiTreatEn high) */
 volatile uint32_t g_hv_mv        = 0U;    /* HV-PSU control voltage (mV)    */
 volatile uint32_t g_lhrh_duty_pm = 450U;  /* applied LH/RH duty (per-mille) */
 
@@ -299,21 +317,24 @@ void pwm_dac_overflow_cb(timer_callback_args_t * p_args)
         g_pipwm_permille = 0U;
     }
 
-    /* PiPWM 50..85% (per-mille 500..850) -> HV-PSU control voltage 0..mode-max mV.
-     * (Bipolar max = 2.5 V; Monopolar reuses the same range for now.) */
+    /* PiPWM -> HV-PSU control voltage, using the active mode's input range and
+     * max (Bipolar 50-85% -> 0-2.5 V; Monopolar 50-100% -> 0-3.5 V). g_treaten is
+     * 1 in Monopolar (PiTreatEn high); it lags one tick, which is harmless. */
+    uint32_t pm_max = g_treaten ? MONOPOLAR_PIPWM_MAX_PERMILLE : BIPOLAR_PIPWM_MAX_PERMILLE;
+    uint32_t hv_max = g_treaten ? MONOPOLAR_HV_MAX_MV          : BIPOLAR_HV_MAX_MV;
     uint32_t pm = g_pipwm_permille;
     if (pm < PIPWM_MIN_PERMILLE) { pm = PIPWM_MIN_PERMILLE; }
-    if (pm > PIPWM_MAX_PERMILLE) { pm = PIPWM_MAX_PERMILLE; }
-    uint32_t hv_mv = ((pm - PIPWM_MIN_PERMILLE) * BIPOLAR_HV_MAX_MV)
-                     / (PIPWM_MAX_PERMILLE - PIPWM_MIN_PERMILLE);
+    if (pm > pm_max)             { pm = pm_max; }
+    uint32_t hv_mv = ((pm - PIPWM_MIN_PERMILLE) * hv_max)
+                     / (pm_max - PIPWM_MIN_PERMILLE);
     g_hv_mv = hv_mv;
 
     /* PWM-DAC duty = that voltage as a fraction of full scale (DAC 100% = 5 V). */
     g_dac_duty = (uint32_t) (((uint64_t) hv_mv * DAC_PERIOD_COUNTS) / HV_PSU_FULL_MV);
     R_GPT_DutyCycleSet(&g_dac_ctrl, g_dac_duty, GPT_IO_PIN_GTIOCA);
 
-    /* LH/RH duty from the stability calibration curve for this HV voltage. */
-    g_lhrh_duty_pm = lhrh_duty_pm(hv_mv);
+    /* LH/RH duty from this mode's stability calibration curve for this HV voltage. */
+    g_lhrh_duty_pm = lhrh_duty_pm(hv_mv, g_treaten);
     pwm_set_duty(g_lhrh_duty_pm);
 
     footswitch_tick();
@@ -621,7 +642,7 @@ static void pien_tick(void)
  * PiTreatEn LOW = Bipolar -> RLY HIGH; PiTreatEn HIGH = Monopolar -> RLY LOW.
  * Straight (no debounce) on the 1 kHz tick. Always active (not gated by PiEN).
  * ------------------------------------------------------------------------- */
-volatile uint8_t g_treaten = 0U;   /* last PiTreatEn level */
+/* g_treaten is defined earlier (the 1 kHz callback needs it); just g_rly here. */
 volatile uint8_t g_rly     = 0U;   /* last RLY output (inverse) */
 
 static void treaten_tick(void)
