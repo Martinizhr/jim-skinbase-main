@@ -11,18 +11,6 @@ bring-up is version-controlled and restorable.
 | `builder/frameworks/fsp.py` | `~/.platformio/platforms/renesas-ra/builder/frameworks/fsp.py` |
 | `builder/main.py` | `~/.platformio/platforms/renesas-ra/builder/main.py` |
 
-These snapshots are **hardlinks** to the live files (same filesystem under
-`/home/$USER`), so editing the live variant/builder shows up in `git status` here
-with no extra `save` step — they share an inode. A `git checkout`/pull, or an
-editor that saves atomically (write-temp-then-rename), replaces the inode and
-breaks the link; re-run `tools/sync_fsp_support.sh save` (it re-`cp -al`s) to
-re-establish it.
-
-> The flashable image is also committed as `firmware/firmware.bin` (hardlinked
-> from the gitignored `.pio/build/custom_ra6t1/firmware.bin`). `pio run` rewrites
-> the build output with a fresh inode, so after a rebuild re-link + stage it:
-> `ln -f .pio/build/custom_ra6t1/firmware.bin firmware/firmware.bin`.
-
 ## Keeping it in sync
 
 Run after editing any variant/builder file (so the repo tracks the change):

@@ -28,14 +28,11 @@ PAIRS=(
   "$BUILDER_LIVE/main.py"           "builder/main.py"
 )
 
-copy() { # src dst  -- HARDLINK (cp -al / ln) so the snapshot shares inodes with
-         #              the live install; edits on either side stay in sync and a
-         #              re-run re-establishes links broken by a git checkout/edit.
-         #              (live + vendor are on the same filesystem, so -l works.)
+copy() { # src dst
   local src="$1" dst="$2"
   mkdir -p "$(dirname "$dst")"
-  if [ -d "$src" ]; then rm -rf "$dst"; cp -al "$src" "$dst"
-  else ln -f "$src" "$dst"; fi
+  if [ -d "$src" ]; then rm -rf "$dst"; cp -a "$src" "$dst"
+  else cp -a "$src" "$dst"; fi
 }
 
 case "$MODE" in
