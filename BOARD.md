@@ -21,7 +21,7 @@ See `CLAUDE.md` for build/flash + clock details.
 | **I2C SCL** | **P205** | 23 | **SCL1_A** (IIC ch1) | — | LM75BD clock; 100 kHz; 5 V-tolerant (middle drive) |
 | **I2C SDA** | **P206** | 22 | **SDA1_A** (IIC ch1) | — | LM75BD data; needs bus pull-ups; 5 V-tolerant |
 | **Temp_OS** | **P409** | 14 | GPIO input | — | LM75BD OS (overtemp) open-drain; **active-low**; pull-up; 5 V-tolerant |
-| **Pi_Temp_OS** | **P112** | 37 | GPIO output | **CH12** | To Raspberry Pi; mirrors Temp_OS (P409) |
+| **Pi_Temp_OS** | **P112** | 37 | GPIO output | **CH12** | To Raspberry Pi; **inverse** of Temp_OS (P409) — cool=LOW, over-temp=HIGH |
 | **PiSounder** | **P101** | 47 | GPIO input | **CH10** | Sounder command from Raspberry Pi; drive via LA **PWM2** for test |
 | **Sounder** | **P407** | 16 | GPIO output | — | Drives the buzzer; mirrors PiSounder (P101); idle low; 5 V-tolerant |
 | **PiTreatEn** | **P111** | 36 | GPIO input | **CH8** | Mode from Pi (Pi-inverted): **HIGH = Bipolar, LOW = Monopolar**. RLY = its electrical inverse |
@@ -127,14 +127,15 @@ J-Link (`PIDR 0x40040086` bit10 = P410, `PODR 0x40040040` bit7 = P207).
   **0x48** (A2:A0 all to GND). FSP `r_iic_master` at 100 kHz (interrupt-driven:
   IIC1 RXI/TXI/TEI/ERI = NVIC slots 1–4). At boot the firmware programs the OS
   output (Conf=0x00: **comparator mode, OS active-low, 1-fault queue**) and the
-  trip points **Tos=30 °C / Thyst=29 °C** (deliberately low so a finger trips it;
-  change `LM75_TOS_DEGC`/`LM75_THYST_DEGC` in `main.c`). Temperature is read every
-  ~500 ms from the main loop. The OS output (open-drain, **active-low** → idle/cool
-  = HIGH) is wired to **Temp_OS=P409** and **straight-mirrored** (no debounce — it
-  is a clean comparator output with built-in hysteresis) onto **Pi_Temp_OS=P112**
-  (LA CH12) on the 1 kHz tick. Verified over J-Link: Conf/Tos read back exactly,
-  temperature ≈ 27.6 °C (sane), and lowering Tos below ambient asserted the OS so
-  both P409 and P112 went LOW; at Tos=30 °C both are HIGH (released). The LM75BD
+  trip points **Tos=60 °C / Thyst=55 °C** (5 °C hysteresis; change
+  `LM75_TOS_DEGC`/`LM75_THYST_DEGC` in `main.c`). Temperature is read every ~500 ms
+  from the main loop. The OS output (open-drain, **active-low** → idle/cool = HIGH)
+  is wired to **Temp_OS=P409** and mirrored **INVERTED** (no debounce — it is a
+  clean comparator output with built-in hysteresis) onto **Pi_Temp_OS=P112** (LA
+  CH12) on the 1 kHz tick, i.e. **P112 = !P409** so the Pi sees **cool=LOW,
+  over-temp=HIGH** (the Pi expects active-high over-temp). Verified over J-Link:
+  Conf/Tos read back exactly, temperature ≈ 26.5 °C (sane, < 60 °C) → P409 HIGH,
+  P112 LOW (no warning). The LM75BD
   needs SDA/SCL bus pull-ups; the OS line needs a pull-up too (the firmware also
   enables the internal pull-up on P409).
 - **PiSounder → Sounder forwarding (P101 → P407).** The Raspberry Pi commands the

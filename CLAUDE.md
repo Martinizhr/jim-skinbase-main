@@ -40,7 +40,8 @@ Also
 an **LM75BD temperature sensor over I2C** (IIC ch1: SCL1_A=P205, SDA1_A=P206,
 addr 0x48, 100 kHz, `r_iic_master`): the firmware programs its OS output
 (comparator/active-low) + trip points (Tos=30 °C/Thyst=29 °C) and reads temp every
-~500 ms; the OS line **Temp_OS=P409 is straight-mirrored → P112 (Pi_Temp_OS, CH12)**
+~500 ms; the OS line **Temp_OS=P409 is INVERTED-mirrored → P112 (Pi_Temp_OS, CH12)**
+(P112=!P409: cool=LOW, over-temp=HIGH, matching the Pi's active-high expectation)
 on the 1 kHz tick. And **PiSounder forwarding: P101 (sounder cmd from the Pi,
 CH10) → P407 (Sounder, buzzer)**, a straight level mirror on that same 1 kHz tick
 (active buzzer; LA-verified by ear via PWM2).
@@ -207,7 +208,7 @@ new machine. See `vendor/README.md`. The build still compiles the live
   while generating PWM (see LA gotcha), so check forwarding via J-Link: P410 =
   `PIDR 0x40040086` bit10, P207 = `PODR 0x40040040` bit7.
 - **GPIO mirrors all ride the 1 kHz GPT11 tick.** Footswitch (P410→P207, with
-  20 ms debounce), Temp_OS (P409→P112, straight), and PiSounder (P101→P407,
+  20 ms debounce), Temp_OS (P409→P112, INVERTED: P112=!P409), and PiSounder (P101→P407,
   straight) are each polled-and-copied inside `pwm_dac_overflow_cb`. This is a
   **level mirror** — fine for on/off enables and for the **active** buzzer on
   P407, but a 1 kHz poll cannot carry an audio-rate **tone**, so a passive buzzer

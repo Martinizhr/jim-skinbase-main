@@ -39,10 +39,11 @@ const ioport_pin_cfg_t g_bsp_pin_cfg_data[] =
        Internal pull-up in case the board has none (OS is open-drain). 5 V tolerant. */
     { .pin = BSP_IO_PORT_04_PIN_09, .pin_cfg = ((uint32_t) IOPORT_CFG_PULLUP_ENABLE
               | (uint32_t) IOPORT_CFG_PORT_DIRECTION_INPUT) },
-    /* P112 = Pi_Temp_OS : GPIO output to the Raspberry Pi, mirrors Temp_OS (P409).
-       Idle high (OS is active-low, so released/cool = high). */
+    /* P112 = Pi_Temp_OS : GPIO output to the Raspberry Pi, mirrors Temp_OS (P409)
+       INVERTED. Idle low (cool): OS is active-low so P409=high/cool -> P112 low
+       (no over-temp to the Pi). */
     { .pin = BSP_IO_PORT_01_PIN_12, .pin_cfg = ((uint32_t) IOPORT_CFG_PORT_DIRECTION_OUTPUT
-              | (uint32_t) IOPORT_CFG_PORT_OUTPUT_HIGH) },
+              | (uint32_t) IOPORT_CFG_PORT_OUTPUT_LOW) },
     /* P101 = PiSounder : input from the Raspberry Pi (sounder command). Plain
        input -- the Pi (or the LA's PWM2 for testing) drives it push-pull; RA has
        no internal pull-down, so the line must always be driven. */
