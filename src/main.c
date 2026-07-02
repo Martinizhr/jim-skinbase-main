@@ -396,8 +396,8 @@ static void footswitch_tick(void)
  * mode, so the cool/idle level is HIGH.
  *
  * We program the sensor at boot: comparator mode, active-low, 1-fault queue, and
- * a low Tos/Thyst pair so the OS trips at a touchable temperature (easy to
- * demonstrate). The temperature is read periodically from the main loop; the
+ * the over-temp trip points Tos=60 C / Thyst=55 C (5 C hysteresis). The
+ * temperature is read periodically from the main loop; the
  * OS->P112 mirror runs on the 1 kHz tick (clean comparator output -> no
  * debounce needed, just a straight mirror like the footswitch).
  * ------------------------------------------------------------------------- */
@@ -414,10 +414,10 @@ static void footswitch_tick(void)
 #define LM75_CONF_VALUE      (0x00U)
 
 /* Tos/Thyst are 9-bit two's-complement, 0.5 C/LSB, left-justified in 16 bits
- * (value << 7). Pick low set-points so a finger trips the OS for the demo. */
+ * (value << 7). Over-temp trip = Tos, clears at Thyst (comparator mode). */
 #define LM75_DEGC_TO_REG(c)  ((uint16_t) ((((int16_t) ((c) * 2)) & 0x1FF) << 7))
-#define LM75_TOS_DEGC        (30)     /* OS asserts (low) above 30 C */
-#define LM75_THYST_DEGC      (29)     /* OS releases (high) below 29 C; 1 C hyst */
+#define LM75_TOS_DEGC        (60)     /* OS asserts (low) above 60 C */
+#define LM75_THYST_DEGC      (55)     /* OS releases (high) below 55 C; 5 C hyst */
 
 static iic_master_instance_ctrl_t g_lm75_ctrl;
 
