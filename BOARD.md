@@ -15,19 +15,21 @@ See `CLAUDE.md` for build/flash + clock details.
 | Fault light (LED) | P106 | 42 | GPIO output | CH1 | Active-high LED; used as blink/heartbeat |
 | **RH** | **P400** | 1 | **GTIOC6A** (GPT ch6) | **CH14** | Phase-shifted PWM, lags LH by 180°; 5 V-tolerant |
 | **LH** | **P401** | 2 | **GTIOC6B** (GPT ch6) | **CH15** | Phase-shifted PWM (same duty as RH); 5 V-tolerant |
-| **PWM-DAC** | **P500** | 49 | **GTIOC11A** (GPT ch11) | **CH0** | 1 kHz PWM → RC low-pass = DC; duty set from PiPWM (gated by PiEN) |
-| **Footswitch** | **P410** | 13 | GPIO input (polled, debounced) | (drive via LA PWM1 for test) | **Low = depressed**; internal pull-up; 5 V-tolerant |
+| **PWM-DAC** | **P500** | 49 | **GTIOC11A** (GPT ch11) | **CH0** | 1 kHz PWM → RC low-pass = DC; duty set from PiPWM (gated by the treatment permit) |
+| **Footswitch** | **P410** | 13 | GPIO input (polled, debounced) | (drive via LA PWM1 for test) | **Low = depressed**; **treatment interlock** (must be pressed to run); internal pull-up; 5 V-tolerant |
 | **Pi_Footswitch** | **P207** | 21 | GPIO output | **CH13** | To Raspberry Pi; mirrors the footswitch state |
 | **I2C SCL** | **P205** | 23 | **SCL1_A** (IIC ch1) | — | LM75BD clock; 100 kHz; 5 V-tolerant (middle drive) |
 | **I2C SDA** | **P206** | 22 | **SDA1_A** (IIC ch1) | — | LM75BD data; needs bus pull-ups; 5 V-tolerant |
 | **Temp_OS** | **P409** | 14 | GPIO input | — | LM75BD OS (overtemp) open-drain; **active-low**; pull-up; 5 V-tolerant |
-| **Pi_Temp_OS** | **P112** | 37 | GPIO output | **CH12** | To Raspberry Pi; **inverse** of Temp_OS (P409) — cool=LOW, over-temp=HIGH |
+| **Pi_Temp_OS** | **P112** | 37 | GPIO output | **CH12** | To Raspberry Pi; **straight** mirror of Temp_OS (P409), active-low — cool=HIGH, over-temp=LOW |
 | **PiSounder** | **P101** | 47 | GPIO input | **CH10** | Sounder command from Raspberry Pi; drive via LA **PWM2** for test |
 | **Sounder** | **P407** | 16 | GPIO output | — | Drives the buzzer; mirrors PiSounder (P101); idle low; 5 V-tolerant |
 | **PiTreatEn** | **P111** | 36 | GPIO input | **CH8** | Mode from Pi (Pi-inverted): **HIGH = Bipolar, LOW = Monopolar**. RLY = its electrical inverse |
 | **PiEN** | **P200** | 27 | GPIO input | **CH9** | Master enable from Pi: **high = Enabled, low = Disabled**. NMI pin (NMI off) |
 | **PiPWM** | **P104** | 44 | **GTIOC1B** (GPT ch1) | **CH11** | PWM from Pi; duty measured by GPT1 input capture; not 5 V-tolerant |
 | **RLY** | **P408** | 15 | GPIO output | — (no probe) | Relay; driven to the **inverse** of PiTreatEn; 5 V-tolerant |
+| **SD** | **P102** | 46 | GPIO output | — | Power-stage shutdown: **LOW=run, HIGH=shutdown** (safe boot HIGH); 3.3 V only |
+| **HVDC** | **P014** | 54 | GPIO output | — | HV DC enable: **HIGH=on, LOW=off** (safe boot LOW); analog pin as GPIO, 3.3 V only |
 | **Debug TX** | **P302** | 30 | **TXD2** (SCI ch2) | — | Debug console out → TRS3232ECDR → RS-232; 115200-8N1 |
 | **Debug RX** | **P301** | 31 | **RXD2** (SCI ch2) | — | Debug console in (wired, unused) |
 | SWDIO | P108 | 33 | SWD data (TMS/SWDIO) | — | J-Link debug |
@@ -82,7 +84,8 @@ J-Link (`PIDR 0x40040086` bit10 = P410, `PODR 0x40040040` bit7 = P207).
 - **PWM-to-DC / PWM DAC (GPT channel 11 → P500)** — 1 kHz saw-wave PWM through an
   RC low-pass = the **HV-PSU control voltage** (DAC 100 % duty = 5 V). Its duty is
   set each GPT11 overflow (the 1 kHz "tick" ISR, NVIC IRQ0) from the measured
-  PiPWM duty; gated off (P500 low) when PiEN is disabled.
+  PiPWM duty; gated off (P500 low) when the treatment permit (PiEN + footswitch) is
+  not met.
 - **HV-PSU control + LH/RH calibration (PiPWM → DAC + LH/RH duty).** PiPWM maps
   linearly to the HV-PSU control voltage (= PWM-DAC level; DAC 100 % = 5 V), and
   the LH/RH duty drops as the HV voltage rises to keep the RF output stable. Both
@@ -127,15 +130,13 @@ J-Link (`PIDR 0x40040086` bit10 = P410, `PODR 0x40040040` bit7 = P207).
   **0x48** (A2:A0 all to GND). FSP `r_iic_master` at 100 kHz (interrupt-driven:
   IIC1 RXI/TXI/TEI/ERI = NVIC slots 1–4). At boot the firmware programs the OS
   output (Conf=0x00: **comparator mode, OS active-low, 1-fault queue**) and the
-  trip points **Tos=60 °C / Thyst=55 °C** (5 °C hysteresis; change
+  trip points **Tos=50 °C / Thyst=45 °C** (5 °C hysteresis; change
   `LM75_TOS_DEGC`/`LM75_THYST_DEGC` in `main.c`). Temperature is read every ~500 ms
-  from the main loop. The OS output (open-drain, **active-low** → idle/cool = HIGH)
-  is wired to **Temp_OS=P409** and mirrored **INVERTED** (no debounce — it is a
-  clean comparator output with built-in hysteresis) onto **Pi_Temp_OS=P112** (LA
-  CH12) on the 1 kHz tick, i.e. **P112 = !P409** so the Pi sees **cool=LOW,
-  over-temp=HIGH** (the Pi expects active-high over-temp). Verified over J-Link:
-  Conf/Tos read back exactly, temperature ≈ 26.5 °C (sane, < 60 °C) → P409 HIGH,
-  P112 LOW (no warning). The LM75BD
+  from the main loop with a **bounded `lm75_wait`** (an I2C fault can't stall the
+  loop). The OS output (open-drain, **active-low** → idle/cool = HIGH) is wired to
+  **Temp_OS=P409** and **straight-mirrored** (no debounce — clean comparator output
+  with hysteresis) onto **Pi_Temp_OS=P112** (LA CH12): **P112 = P409**, so the Pi
+  (which expects active-low over-temp) sees **cool=HIGH, over-temp=LOW**. The LM75BD
   needs SDA/SCL bus pull-ups; the OS line needs a pull-up too (the firmware also
   enables the internal pull-up on P409).
 - **PiSounder → Sounder forwarding (P101 → P407).** The Raspberry Pi commands the
@@ -153,26 +154,28 @@ J-Link (`PIDR 0x40040086` bit10 = P410, `PODR 0x40040040` bit7 = P207).
   internal pull-down, so it must always be driven (Pi or PWM2).
 - **Pi master enable + treatment mode (PiEN / PiPWM / PiTreatEn → signals + RLY).**
   Three Pi-driven control lines reshape the front-end:
-  - **PiEN (P200) gating.** HIGH = enabled, LOW = disabled. While disabled,
-    **LH/RH (P400/P401) and the PWM-DAC (P500) are held LOW**; enabled, they
-    generate as usual (LH/RH keep the 10/20/30/40 % test sweep). Done by re-muxing
-    those three pins between their GPT function and GPIO-output-LOW on the 1 kHz
-    tick — the GPT counters and the 1 kHz heartbeat never stop, so the
-    footswitch/Temp_OS/Sounder mirrors and RLY keep running while disabled. The
-    three pins **boot LOW** (safe-off) until PiEN is read HIGH.
-  - **PiPWM (P104 = GTIOC1B) → PWM-DAC duty.** GPT1 input capture measures the
-    incoming PWM duty continuously; PiPWM **50–100 %** maps to PWM-DAC **0–X %**
-    (X = `DAC_MAX_DUTY_PCT`, default 100). No PiPWM edge for 50 ms → duty 0 (safe).
-    The old 0→100 % self-sweep is gone.
+  - **Treatment permit + power chain (PiEN + footswitch → SD/HVDC → LH/RH+DAC).**
+    Treatment is permitted only when **PiEN (P200) is HIGH AND the footswitch (P410)
+    is pressed** (debounced) — PiEN alone is not enough (hard safety interlock). On
+    a permit the power chain sequences up: **SD=run (P102 LOW) → 100 ms → HVDC=on
+    (P014 HIGH) → 100 ms → LH/RH + PWM-DAC enabled** (P400/P401/P500 re-muxed to
+    their GPTs). Dropping the permit tears it down in reverse: signals off
+    immediately → HVDC off after 100 ms → SD shutdown after 100 ms (a permit lost
+    mid power-up aborts into the same power-down). Runs on the 1 kHz tick (precise,
+    non-blocking). **Safe boot = OFF**: SD shutdown (P102 HIGH), HVDC off (P014
+    LOW), signals GPIO-low. The GPT counters + heartbeat never stop, so the
+    footswitch/Temp_OS/Sounder mirrors and RLY keep running regardless.
+  - **PiPWM (P104 = GTIOC1B) → HV-PSU voltage → PWM-DAC + LH/RH duty.** GPT1 input
+    capture measures the incoming PWM duty continuously and maps it **per treatment
+    mode** to the HV-PSU control voltage and the LH/RH calibration curve — see the
+    calibration section above. No PiPWM edge for 50 ms → duty 0 (safe).
   - **PiTreatEn (P111) → RLY (P408).** RLY is the **inverse** of PiTreatEn
-    (LOW/Bipolar → RLY HIGH; HIGH/Monopolar → RLY LOW), straight on the 1 kHz tick.
-  - Verify with `tools/pi_state.sh` (decodes `g_pien`, `g_signals_enabled`,
-    `g_pipwm_permille`, `g_dac_duty`, `g_treaten`, `g_rly` over J-Link). With the
-    Pi off (floating) the logic already reads correctly: PiEN low → disabled,
-    PiTreatEn floating-high → RLY low, no PiPWM → DAC 0.
-  - **No internal pull-down** on P200/P111 — drive them from the Pi or fit external
-    pull-downs so an undriven bus = Disabled / Bipolar. P104 is **not 5 V-tolerant**
-    (Pi GPIO is 3.3 V → fine).
+    (Pi-inverted polarity: **HIGH/Bipolar → RLY LOW; LOW/Monopolar → RLY HIGH**),
+    straight on the 1 kHz tick.
+  - Verify with `tools/pi_state.sh` (decodes PiEN, footswitch, permit, power-chain
+    state, SD/HVDC, mode, PiPWM→HV/DAC/LH-RH, RLY over J-Link) or the SCI2 UART
+    console. **No internal pull-down** on P200/P111 — drive them or fit external
+    pull-downs. P104/P102/P014 are **not 5 V-tolerant** (3.3 V logic).
 
 - **Debug UART console (SCI ch2 → P302 TXD / P301 RXD → TRS3232ECDR → RS-232).**
   Mirrors the J-Link debug state (the `pi_state.sh` / `temp_watch` values) as a
@@ -209,6 +212,8 @@ J-Link (`PIDR 0x40040086` bit10 = P410, `PODR 0x40040040` bit7 = P207).
   - P408: IRQ7, GTOWLO, GTIOC10B, RXD3/MISO3/SCL3, SCL0_B (plain GPIO out; 5 V tolerant)
   - P302: IRQ5, GTOUUP, GTIOC4A, TXD2/MOSI2/SCK2, SSLB3_B (used: TXD2 debug TX)
   - P301: IRQ6, AGTIO0, GTOULO, GTIOC4B, RXD2/MISO2/SCK2, SSLB2_B (used: RXD2 debug RX)
+  - P102: KR02, AGTO0, GTOWLO, GTIOC2B_A, CRX0, SCK0, RSPCKA_A, ADTRG0 (used: SD GPIO out; not 5 V tol)
+  - P014: AN005/AN105, DA0/IVREF3 (analog pin used as HVDC GPIO out; not 5 V tol)
 - SCI (UART/SPI/simple-I2C) pins use PSEL `00100b` (even ch 0/2/4/6/8 →
   `IOPORT_PERIPHERAL_SCI0_2_4_6_8`) or `00101b` (odd ch →
   `IOPORT_PERIPHERAL_SCI1_3_5_7_9`). SCI2 (P301/P302) is the even group.

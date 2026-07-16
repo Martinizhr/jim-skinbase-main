@@ -20,9 +20,11 @@ duty is set from the measured PiPWM duty each GPT11 overflow (see Pi master-cont
 below; it no longer self-sweeps). And
 **Footswitch forwarding: P410 (low=pressed) → P207 (Pi_Footswitch, CH13)**,
 polled + 20 ms-debounced inside that same 1 kHz GPT11 ISR (straight mirror). And
-**Pi master-control: PiEN (P200, CH9) gates LH/RH + PWM-DAC** (disabled → those
-pins held LOW via runtime GPIO re-mux, counters/heartbeat keep running; safe-off
-at boot); **PiPWM (P104=GTIOC1B, CH11) duty is measured by GPT1 input capture**
+**Pi master-control + safety interlock + power chain: treatment (LH/RH + PWM-DAC)
+runs only when PiEN (P200) HIGH AND footswitch (P410) pressed** (debounced permit),
+sequenced through **SD (P102, LOW=run) → 100 ms → HVDC (P014, HIGH=on) → 100 ms →
+signal outputs**, torn down in reverse on permit loss (`power_chain_tick`, safe
+boot = OFF). **PiPWM (P104=GTIOC1B, CH11) duty is measured by GPT1 input capture**
 and drives the analog front-end with **per-mode** mapping (PiTreatEn): **Bipolar
 PiPWM 50–85 % → HV 0–2.5 V → DAC 0–50 %**; **Monopolar PiPWM 50–100 % → HV 0–3.5 V
 → DAC 0–70 %** (DAC full scale 100 %=5 V). The **LH/RH duty follows a per-mode
@@ -39,9 +41,10 @@ debug globals, so the state is readable on a serial terminal without a debugger.
 Also
 an **LM75BD temperature sensor over I2C** (IIC ch1: SCL1_A=P205, SDA1_A=P206,
 addr 0x48, 100 kHz, `r_iic_master`): the firmware programs its OS output
-(comparator/active-low) + trip points (Tos=30 °C/Thyst=29 °C) and reads temp every
-~500 ms; the OS line **Temp_OS=P409 is INVERTED-mirrored → P112 (Pi_Temp_OS, CH12)**
-(P112=!P409: cool=LOW, over-temp=HIGH, matching the Pi's active-high expectation)
+(comparator/active-low) + trip points (Tos=50 °C/Thyst=45 °C) and reads temp every
+~500 ms (bounded `lm75_wait`); the OS line **Temp_OS=P409 is straight-mirrored →
+P112 (Pi_Temp_OS, CH12)** (P112=P409, active-low: cool=HIGH, over-temp=LOW — the Pi
+expects active-low)
 on the 1 kHz tick. And **PiSounder forwarding: P101 (sounder cmd from the Pi,
 CH10) → P407 (Sounder, buzzer)**, a straight level mirror on that same 1 kHz tick
 (active buzzer; LA-verified by ear via PWM2).
@@ -208,7 +211,7 @@ new machine. See `vendor/README.md`. The build still compiles the live
   while generating PWM (see LA gotcha), so check forwarding via J-Link: P410 =
   `PIDR 0x40040086` bit10, P207 = `PODR 0x40040040` bit7.
 - **GPIO mirrors all ride the 1 kHz GPT11 tick.** Footswitch (P410→P207, with
-  20 ms debounce), Temp_OS (P409→P112, INVERTED: P112=!P409), and PiSounder (P101→P407,
+  20 ms debounce), Temp_OS (P409→P112, straight/active-low), and PiSounder (P101→P407,
   straight) are each polled-and-copied inside `pwm_dac_overflow_cb`. This is a
   **level mirror** — fine for on/off enables and for the **active** buzzer on
   P407, but a 1 kHz poll cannot carry an audio-rate **tone**, so a passive buzzer
@@ -269,9 +272,9 @@ new machine. See `vendor/README.md`. The build still compiles the live
   (read 2B, 11-bit, 0.125 °C/LSB, `(int16)raw>>5`), Conf=0x01 (1B; B0 shutdown,
   B1 comp/int, B2 OS_POL active-high, B3:4 fault-queue; **0x00** = comparator +
   active-low + 1-fault), Thyst=0x02 / Tos=0x03 (2B, 9-bit two's-comp, 0.5 °C/LSB,
-  **left-justified `value<<7`**, e.g. 30 °C → `(30*2)<<7 = 0x1E00`). Defaults are
-  Tos=80/Thyst=75 °C — too high to trip by hand, so the firmware lowers them to
-  30/29 °C for a touch-testable demo. OS is open-drain → needs a pull-up.
+  **left-justified `value<<7`**, e.g. 50 °C → `(50*2)<<7 = 0x3200`). Chip defaults
+  are Tos=80/Thyst=75 °C; the firmware programs the **production Tos=50/Thyst=45 °C**
+  (`LM75_TOS_DEGC`/`LM75_THYST_DEGC`). OS is open-drain → needs a pull-up.
 - **Verifying GPIO levels over J-Link is unreliable while the CPU runs** (output
   ports' PIDR read back 0; an earlier footswitch note even used the EIDR offset by
   mistake). Correct offsets: **PODR = portbase+0x02, PIDR = portbase+0x04**, port
@@ -279,7 +282,7 @@ new machine. See `vendor/README.md`. The build still compiles the live
   copy the level into a RAM variable and read *that* (e.g. `g_temp_os_in/out`,
   `g_lm75_conf_rb`, `g_lm75_tos_rb`, `g_lm75_temp_c10` at their `nm` addresses).
   Good end-to-end I2C check: temporarily set Tos below ambient → OS asserts → both
-  P409 and the P112 mirror go LOW; restore Tos=30 °C → both HIGH.
+  P409 and the P112 mirror go LOW; restore Tos=50 °C → both HIGH.
 - **Datasheets/UMs live in `docs/`** (checked into the repo): RA6T1 datasheet
   (R01DS0339), RA6T1 User's Manual (R01UH0897), LM75B datasheet. Put every new
   part's datasheet there.

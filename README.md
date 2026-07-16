@@ -22,13 +22,16 @@ channel assignments and **`CLAUDE.md`** for build details and hard‑won gotchas
   voltage (DAC 100 % = 5 V); duty driven by the measured PiPWM duty (below).
 - **LM75BD temperature sensor (I2C, `r_iic_master`, IIC1 → P205/P206, addr 0x48)**
   — programs the OS over‑temp output + trip points, reads temperature; the OS
-  line **Temp_OS (P409) is inverse-mirrored → Pi_Temp_OS (P112)** (cool=LOW,
-  over-temp=HIGH).
+  line **Temp_OS (P409) is straight-mirrored → Pi_Temp_OS (P112)** (active-low:
+  cool=HIGH, over-temp=LOW). Trip points Tos=50 °C / Thyst=45 °C.
 - **Footswitch (P410) → Pi_Footswitch (P207)** — debounced level mirror.
 - **PiSounder (P101) → Sounder/buzzer (P407)** — level mirror.
+- **Safety interlock + power chain** — treatment (LH/RH + PWM‑DAC) runs only when
+  **PiEN (P200) HIGH and the footswitch (P410) pressed**; a permit sequences the
+  power chain **SD (P102, low=run) → 100 ms → HVDC (P014, high=on) → 100 ms →
+  outputs**, torn down in reverse on release. Safe boot = everything off.
 - **Pi master‑control:**
-  - **PiEN (P200)** — master enable; gates LH/RH + PWM‑DAC (their pins are driven
-    LOW when disabled; safe‑off at boot).
+  - **PiEN (P200)** — master enable (one half of the treatment permit; see above).
   - **PiPWM (P104 = GTIOC1B)** — incoming PWM whose duty is measured continuously
     by GPT1 input capture and mapped (**per mode**) to the HV‑PSU voltage = PWM‑DAC
     duty: Bipolar **50–85 % → 0–2.5 V**, Monopolar **50–100 % → 0–3.5 V**. The

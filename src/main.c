@@ -239,6 +239,7 @@ static void temp_os_tick(void);
 static void sounder_tick(void);
 static void pien_tick(void);
 static void treaten_tick(void);
+static void power_chain_tick(void);
 static void pwm_set_duty(uint32_t duty_pm);  /* LH/RH duty in per-mille (0..1000) */
 
 /* ------------------------------------------------------------------------- *
@@ -345,6 +346,7 @@ void pwm_dac_overflow_cb(timer_callback_args_t * p_args)
     sounder_tick();
     pien_tick();
     treaten_tick();
+    power_chain_tick();   /* permit (PiEN + footswitch) -> SD/HVDC/signal sequence */
 }
 
 /* ------------------------------------------------------------------------- *
@@ -416,8 +418,8 @@ static void footswitch_tick(void)
 /* Tos/Thyst are 9-bit two's-complement, 0.5 C/LSB, left-justified in 16 bits
  * (value << 7). Over-temp trip = Tos, clears at Thyst (comparator mode). */
 #define LM75_DEGC_TO_REG(c)  ((uint16_t) ((((int16_t) ((c) * 2)) & 0x1FF) << 7))
-#define LM75_TOS_DEGC        (60)     /* OS asserts (low) above 60 C */
-#define LM75_THYST_DEGC      (55)     /* OS releases (high) below 55 C; 5 C hyst */
+#define LM75_TOS_DEGC        (50)     /* OS asserts (low) above 50 C (production) */
+#define LM75_THYST_DEGC      (45)     /* OS releases (high) below 45 C; 5 C hyst */
 
 static iic_master_instance_ctrl_t g_lm75_ctrl;
 
@@ -469,11 +471,23 @@ void lm75_i2c_callback(i2c_master_callback_args_t * p_args)
     g_i2c_done  = true;
 }
 
-/* Block until the in-flight transfer finishes; return false on abort/NACK. */
+/* Bounded spin until the in-flight transfer finishes; return false on abort/NACK
+ * or timeout. The guard stops an I2C interrupt/config fault from stalling the main
+ * loop forever: on timeout it aborts the transfer, bumps a counter and bails. */
+#define LM75_WAIT_GUARD  (2000000U)      /* ~tens of ms at 120 MHz; just a backstop */
+volatile uint32_t g_lm75_timeouts = 0U;  /* count of I2C waits that timed out */
+
 static bool lm75_wait(void)
 {
-    while (!g_i2c_done)
+    for (uint32_t guard = 0U; !g_i2c_done; guard++)
     {
+        if (guard >= LM75_WAIT_GUARD)
+        {
+            (void) R_IIC_MASTER_Abort(&g_lm75_ctrl);
+            g_i2c_done = true;
+            g_lm75_timeouts++;
+            return false;
+        }
         /* spin; transfer is driven by the IIC1 interrupts */
     }
     return (I2C_MASTER_EVENT_ABORTED != g_i2c_event);
@@ -556,18 +570,17 @@ static void lm75_read_temperature(void)
 volatile uint8_t g_temp_os_in  = 0xFFU;  /* last level read from P409 (Temp_OS) */
 volatile uint8_t g_temp_os_out = 0xFFU;  /* last level written to P112           */
 
-/* Mirror the LM75 OS output (P409) onto Pi_Temp_OS (P112), INVERTED. The LM75 OS
- * is active-low (cool = HIGH, over-temp = LOW); the Pi expects the opposite
- * polarity, so P112 = !P409 (cool -> P112 LOW, over-temp -> P112 HIGH). The OS is
- * a clean comparator output with built-in hysteresis, so no debounce is needed. */
+/* Straight-mirror the LM75 OS output (P409) onto Pi_Temp_OS (P112). The LM75 OS is
+ * active-low (cool = HIGH, over-temp = LOW) and the Pi expects active-low over-temp,
+ * so P112 = P409. The OS is a clean comparator output with built-in hysteresis, so
+ * no debounce is needed. */
 static void temp_os_tick(void)
 {
     bsp_io_level_t os;
     R_IOPORT_PinRead(&g_ioport_ctrl, TEMP_OS, &os);
-    bsp_io_level_t out = (BSP_IO_LEVEL_HIGH == os) ? BSP_IO_LEVEL_LOW : BSP_IO_LEVEL_HIGH;
-    R_IOPORT_PinWrite(&g_ioport_ctrl, PI_TEMP_OS, out);
+    R_IOPORT_PinWrite(&g_ioport_ctrl, PI_TEMP_OS, os);
     g_temp_os_in  = (uint8_t) os;
-    g_temp_os_out = (uint8_t) out;
+    g_temp_os_out = (uint8_t) os;
 }
 
 /* ------------------------------------------------------------------------- *
@@ -595,13 +608,13 @@ static void sounder_tick(void)
 }
 
 /* ------------------------------------------------------------------------- *
- * PiEN (P200) master enable: gates LH/RH (GPT6) and the PWM-DAC (GPT11).
- *
- * Enabling/disabling is done by re-muxing the three signal pins between their
- * GPT peripheral function and a plain GPIO output driven LOW. The GPT counters
- * keep running in both states (only the pin mux changes), so the GPT11 1 kHz
- * heartbeat ISR -- and every mirror that rides it -- never stops. Disable forces
- * P400/P401/P500 LOW; the footswitch/Temp_OS/Sounder mirrors and RLY keep going.
+ * Signal output enable: re-muxes the three treatment pins between their GPT
+ * peripheral function and a plain GPIO output driven LOW. The GPT counters keep
+ * running in both states (only the pin mux changes), so the GPT11 1 kHz heartbeat
+ * ISR -- and every mirror that rides it -- never stops. signals_set_enabled() is
+ * driven only by the power-chain sequencer (power_chain_tick), which gates on the
+ * treatment permit = PiEN high AND footswitch pressed. pien_tick just samples
+ * PiEN; footswitch/Temp_OS/Sounder mirrors and RLY are independent of the gating.
  * ------------------------------------------------------------------------- */
 #define SIG_CFG_GPT_AB  ((uint32_t) IOPORT_CFG_DRIVE_MID | (uint32_t) IOPORT_CFG_PERIPHERAL_PIN \
                          | (uint32_t) IOPORT_PERIPHERAL_GPT1)
@@ -635,12 +648,8 @@ static void pien_tick(void)
 {
     bsp_io_level_t lvl;
     R_IOPORT_PinRead(&g_ioport_ctrl, PI_EN, &lvl);
-    g_pien = (uint8_t) lvl;
-    if (lvl != g_pien_state)
-    {
-        g_pien_state = lvl;
-        signals_set_enabled(BSP_IO_LEVEL_HIGH == lvl);
-    }
+    g_pien       = (uint8_t) lvl;
+    g_pien_state = lvl;   /* the power-chain sequencer consumes this + the footswitch */
 }
 
 /* ------------------------------------------------------------------------- *
@@ -662,6 +671,83 @@ static void treaten_tick(void)
     R_IOPORT_PinWrite(&g_ioport_ctrl, RLY, r);             /* RLY = inverse(P111) */
     g_treaten = (BSP_IO_LEVEL_LOW == t) ? 1U : 0U;         /* 1 = Monopolar (P111 LOW) */
     g_rly     = (uint8_t) r;
+}
+
+/* ------------------------------------------------------------------------- *
+ * Treatment permit + SD/HVDC power-chain sequencer (safety interlock).
+ *
+ * Treatment (LH/RH + PWM-DAC) is permitted ONLY when PiEN is HIGH AND the
+ * footswitch is pressed (debounced g_fs_state LOW) -- PiEN alone is not enough.
+ * A permit brings the power chain up in sequence, then enables the outputs:
+ *     SD=run -> 100 ms -> HVDC=on -> 100 ms -> signals_set_enabled(true).
+ * Dropping the permit (footswitch release or PiEN low) tears it down: signals off
+ * immediately, then HVDC=off after 100 ms, then SD=shutdown after 100 ms. A permit
+ * lost mid power-up aborts into the same power-down path. Runs on the 1 kHz tick
+ * (1 ms/count) so the settles are precise and non-blocking. Safe boot = OFF
+ * (SD shutdown, HVDC off, signals GPIO-low).
+ *   SD (P102):   LOW = run,  HIGH = shutdown (safe)
+ *   HVDC (P014): HIGH = on,  LOW  = off (safe)
+ * ------------------------------------------------------------------------- */
+#define PS_SETTLE_TICKS  (100U)   /* 100 * 1 ms = 100 ms between sequence steps */
+
+enum { PS_OFF = 0, PS_UP_SD, PS_UP_HVDC, PS_ON, PS_DOWN_HVDC, PS_DOWN_SD };
+
+volatile uint8_t g_treatment_permit = 0U; /* PiEN high AND footswitch pressed   */
+volatile uint8_t g_ps_state         = PS_OFF;
+volatile uint8_t g_sd               = 1U; /* P102 level: 1=shutdown(high) 0=run(low) */
+volatile uint8_t g_hvdc             = 0U; /* P014 level: 1=on(high) 0=off(low)  */
+static   uint16_t g_ps_timer        = 0U;
+
+static void sd_set(uint8_t run)   /* run != 0 -> P102 LOW (run) */
+{
+    R_IOPORT_PinWrite(&g_ioport_ctrl, SD, run ? BSP_IO_LEVEL_LOW : BSP_IO_LEVEL_HIGH);
+    g_sd = run ? 0U : 1U;
+}
+
+static void hvdc_set(uint8_t on)  /* on != 0 -> P014 HIGH (on) */
+{
+    R_IOPORT_PinWrite(&g_ioport_ctrl, HVDC, on ? BSP_IO_LEVEL_HIGH : BSP_IO_LEVEL_LOW);
+    g_hvdc = on ? 1U : 0U;
+}
+
+static void power_chain_tick(void)
+{
+    uint8_t permit = ((BSP_IO_LEVEL_HIGH == g_pien_state) &&
+                      (BSP_IO_LEVEL_LOW  == g_fs_state)) ? 1U : 0U;
+    g_treatment_permit = permit;
+
+    switch (g_ps_state)
+    {
+        case PS_OFF:
+            if (permit) { sd_set(1U); g_ps_timer = PS_SETTLE_TICKS; g_ps_state = PS_UP_SD; }
+            break;
+
+        case PS_UP_SD:
+            if (!permit) { g_ps_timer = PS_SETTLE_TICKS; g_ps_state = PS_DOWN_HVDC; }
+            else if (--g_ps_timer == 0U) { hvdc_set(1U); g_ps_timer = PS_SETTLE_TICKS; g_ps_state = PS_UP_HVDC; }
+            break;
+
+        case PS_UP_HVDC:
+            if (!permit) { g_ps_timer = PS_SETTLE_TICKS; g_ps_state = PS_DOWN_HVDC; }
+            else if (--g_ps_timer == 0U) { signals_set_enabled(true); g_ps_state = PS_ON; }
+            break;
+
+        case PS_ON:
+            if (!permit) { signals_set_enabled(false); g_ps_timer = PS_SETTLE_TICKS; g_ps_state = PS_DOWN_HVDC; }
+            break;
+
+        case PS_DOWN_HVDC:   /* signals already off */
+            if (--g_ps_timer == 0U) { hvdc_set(0U); g_ps_timer = PS_SETTLE_TICKS; g_ps_state = PS_DOWN_SD; }
+            break;
+
+        case PS_DOWN_SD:
+            if (--g_ps_timer == 0U) { sd_set(0U); g_ps_state = PS_OFF; }
+            break;
+
+        default:
+            g_ps_state = PS_OFF;
+            break;
+    }
 }
 
 /* Set both outputs to the same duty (per-mille of full scale); LH at phase 0,
@@ -757,7 +843,7 @@ static void uart_write(const char * s, uint32_t len)
 /* Build and send one status line mirroring the J-Link debug globals. */
 static void uart_status_line(void)
 {
-    char buf[176];
+    char buf[224];
     uint32_t pp = g_pipwm_permille;       /* 0..1000 = 0..100.0% */
     uint32_t dp = g_dac_duty / 120U;      /* DAC duty per-mille (120000 cnt = 1000) */
     uint32_t lp = g_lhrh_duty_pm;         /* LH/RH per-mille */
@@ -766,9 +852,12 @@ static void uart_status_line(void)
     int      tf = t10 % 10; if (tf < 0) { tf = -tf; }
 
     int n = snprintf(buf, sizeof(buf),
-        "PiEN=%u sig=%u mode=%s | PiPWM=%lu.%lu%% HV=%lumV DAC=%lu.%lu%% LH/RH=%lu.%lu%% RLY=%u "
-        "| T=%d.%dC FS=%u SND=%u OS=%u\r\n",
-        (unsigned) g_pien, (unsigned) g_signals_enabled,
+        "PiEN=%u FS=%u PERMIT=%u PS=%u SD=%u HVDC=%u sig=%u mode=%s | "
+        "PiPWM=%lu.%lu%% HV=%lumV DAC=%lu.%lu%% LH/RH=%lu.%lu%% RLY=%u | T=%d.%dC SND=%u OS=%u\r\n",
+        (unsigned) g_pien, (unsigned) g_fs_state,
+        (unsigned) g_treatment_permit, (unsigned) g_ps_state,
+        (unsigned) g_sd, (unsigned) g_hvdc,
+        (unsigned) g_signals_enabled,
         g_treaten ? "MONO" : "BIPO",
         (unsigned long) (pp / 10U), (unsigned long) (pp % 10U),
         (unsigned long) g_hv_mv,
@@ -776,7 +865,7 @@ static void uart_status_line(void)
         (unsigned long) (lp / 10U), (unsigned long) (lp % 10U),
         (unsigned) g_rly,
         ti, tf,
-        (unsigned) g_fs_state, (unsigned) g_sounder, (unsigned) g_temp_os_in);
+        (unsigned) g_sounder, (unsigned) g_temp_os_in);
 
     if (n > 0)
     {
@@ -815,15 +904,14 @@ int main(void)
     R_GPT_Enable(&g_cap_ctrl);
     R_GPT_Start(&g_cap_ctrl);
 
-    /* Master enable baseline (PiEN/P200): mux LH/RH + PWM-DAC to their GPTs when
-     * enabled, else leave them GPIO-low. Done before the 1 kHz ISR starts so the
-     * pin re-mux (PFS writes) cannot race the ISR's own pien_tick. */
+    /* PiEN baseline. The power-chain sequencer (power_chain_tick, in the 1 kHz ISR)
+     * owns gating from here: treatment stays OFF (safe boot -- SD shutdown, HVDC
+     * off, signals GPIO-low) until PiEN is high AND the footswitch is pressed. */
     {
         bsp_io_level_t pien;
         R_IOPORT_PinRead(&g_ioport_ctrl, PI_EN, &pien);
         g_pien_state = pien;
         g_pien       = (uint8_t) pien;
-        signals_set_enabled(BSP_IO_LEVEL_HIGH == pien);
     }
 
     /* PWM-DAC (GPT11). Its 1 kHz overflow ISR sets the DAC duty from the measured
