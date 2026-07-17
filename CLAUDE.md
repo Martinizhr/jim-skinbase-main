@@ -304,6 +304,11 @@ new machine. See `vendor/README.md`. The build still compiles the live
 
 ## Clock
 
+> **TODO (deferred — item 6):** switch the PLL source from **HOCO → the fitted
+> external crystal** (`PLL_SOURCE = MAIN_OSC`, set `XTAL_HZ`), then **revalidate**
+> 500 kHz PWM, 1 kHz PWM-DAC, I2C, and UART timing. Needs crystal-start
+> verification. Not yet done — everything below still runs on the HOCO-sourced PLL.
+
 **Current: 120 MHz from the PLL** (HOCO 20 MHz → PLL ×12 ÷2 = 120 MHz). ICLK =
 PCLKA = PCLKC = PCLKD = 120 MHz; PCLKB = FCLK = 60 MHz. PCLKD = 120 MHz gives the
 fine PWM duty resolution (500 kHz = 240 counts ≈ 0.42 %). HOCO is still the 20 MHz
