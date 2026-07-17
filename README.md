@@ -22,8 +22,9 @@ channel assignments and **`CLAUDE.md`** for build details and hard‑won gotchas
   voltage (DAC 100 % = 5 V); duty driven by the measured PiPWM duty (below).
 - **LM75BD temperature sensor (I2C, `r_iic_master`, IIC1 → P205/P206, addr 0x48)**
   — programs the OS over‑temp output + trip points, reads temperature; the OS
-  line **Temp_OS (P409) is straight-mirrored → Pi_Temp_OS (P112)** (active-low:
-  cool=HIGH, over-temp=LOW). Trip points Tos=50 °C / Thyst=45 °C.
+  line **Temp_OS (P409) is inverted-mirrored → Pi_Temp_OS (P112)** (active-high:
+  cool=LOW, over-temp=HIGH — the real Pi expects active-high). Trip points
+  Tos=50 °C / Thyst=45 °C.
 - **Footswitch (P410) → Pi_Footswitch (P207)** — debounced level mirror.
 - **PiSounder (P101) → Sounder/buzzer (P407)** — level mirror.
 - **Safety interlock + power chain** — treatment (LH/RH + PWM‑DAC) runs only when

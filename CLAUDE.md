@@ -42,9 +42,9 @@ Also
 an **LM75BD temperature sensor over I2C** (IIC ch1: SCL1_A=P205, SDA1_A=P206,
 addr 0x48, 100 kHz, `r_iic_master`): the firmware programs its OS output
 (comparator/active-low) + trip points (Tos=50 °C/Thyst=45 °C) and reads temp every
-~500 ms (bounded `lm75_wait`); the OS line **Temp_OS=P409 is straight-mirrored →
-P112 (Pi_Temp_OS, CH12)** (P112=P409, active-low: cool=HIGH, over-temp=LOW — the Pi
-expects active-low)
+~500 ms (bounded `lm75_wait`); the OS line **Temp_OS=P409 is inverted-mirrored →
+P112 (Pi_Temp_OS, CH12)** (P112=!P409, active-high: cool=LOW, over-temp=HIGH — the
+real Pi expects active-high, verified on hardware)
 on the 1 kHz tick. And **PiSounder forwarding: P101 (sounder cmd from the Pi,
 CH10) → P407 (Sounder, buzzer)**, a straight level mirror on that same 1 kHz tick
 (active buzzer; LA-verified by ear via PWM2).

@@ -570,17 +570,20 @@ static void lm75_read_temperature(void)
 volatile uint8_t g_temp_os_in  = 0xFFU;  /* last level read from P409 (Temp_OS) */
 volatile uint8_t g_temp_os_out = 0xFFU;  /* last level written to P112           */
 
-/* Straight-mirror the LM75 OS output (P409) onto Pi_Temp_OS (P112). The LM75 OS is
- * active-low (cool = HIGH, over-temp = LOW) and the Pi expects active-low over-temp,
- * so P112 = P409. The OS is a clean comparator output with built-in hysteresis, so
+/* Inverted-mirror the LM75 OS output (P409) onto Pi_Temp_OS (P112). The LM75 OS is
+ * active-low (cool = HIGH, over-temp = LOW), but the real Pi expects Temp_OS
+ * active-HIGH (cool = LOW, over-temp = HIGH) -- verified on hardware: with the
+ * device cool the straight mirror drove P112 HIGH and the Pi falsely warned. So
+ * P112 = !P409. The OS is a clean comparator output with built-in hysteresis, so
  * no debounce is needed. */
 static void temp_os_tick(void)
 {
     bsp_io_level_t os;
     R_IOPORT_PinRead(&g_ioport_ctrl, TEMP_OS, &os);
-    R_IOPORT_PinWrite(&g_ioport_ctrl, PI_TEMP_OS, os);
+    bsp_io_level_t pi = (BSP_IO_LEVEL_HIGH == os) ? BSP_IO_LEVEL_LOW : BSP_IO_LEVEL_HIGH;
+    R_IOPORT_PinWrite(&g_ioport_ctrl, PI_TEMP_OS, pi);
     g_temp_os_in  = (uint8_t) os;
-    g_temp_os_out = (uint8_t) os;
+    g_temp_os_out = (uint8_t) pi;
 }
 
 /* ------------------------------------------------------------------------- *

@@ -21,7 +21,7 @@ See `CLAUDE.md` for build/flash + clock details.
 | **I2C SCL** | **P205** | 23 | **SCL1_A** (IIC ch1) | — | LM75BD clock; 100 kHz; 5 V-tolerant (middle drive) |
 | **I2C SDA** | **P206** | 22 | **SDA1_A** (IIC ch1) | — | LM75BD data; needs bus pull-ups; 5 V-tolerant |
 | **Temp_OS** | **P409** | 14 | GPIO input | — | LM75BD OS (overtemp) open-drain; **active-low**; pull-up; 5 V-tolerant |
-| **Pi_Temp_OS** | **P112** | 37 | GPIO output | **CH12** | To Raspberry Pi; **straight** mirror of Temp_OS (P409), active-low — cool=HIGH, over-temp=LOW |
+| **Pi_Temp_OS** | **P112** | 37 | GPIO output | **CH12** | To Raspberry Pi; **inverted** mirror of Temp_OS (P409), active-high — cool=LOW, over-temp=HIGH |
 | **PiSounder** | **P101** | 47 | GPIO input | **CH10** | Sounder command from Raspberry Pi; drive via LA **PWM2** for test |
 | **Sounder** | **P407** | 16 | GPIO output | — | Drives the buzzer; mirrors PiSounder (P101); idle low; 5 V-tolerant |
 | **PiTreatEn** | **P111** | 36 | GPIO input | **CH8** | Mode from Pi (Pi-inverted): **HIGH = Bipolar, LOW = Monopolar**. RLY = its electrical inverse |
@@ -134,9 +134,10 @@ J-Link (`PIDR 0x40040086` bit10 = P410, `PODR 0x40040040` bit7 = P207).
   `LM75_TOS_DEGC`/`LM75_THYST_DEGC` in `main.c`). Temperature is read every ~500 ms
   from the main loop with a **bounded `lm75_wait`** (an I2C fault can't stall the
   loop). The OS output (open-drain, **active-low** → idle/cool = HIGH) is wired to
-  **Temp_OS=P409** and **straight-mirrored** (no debounce — clean comparator output
-  with hysteresis) onto **Pi_Temp_OS=P112** (LA CH12): **P112 = P409**, so the Pi
-  (which expects active-low over-temp) sees **cool=HIGH, over-temp=LOW**. The LM75BD
+  **Temp_OS=P409** and **inverted-mirrored** (no debounce — clean comparator output
+  with hysteresis) onto **Pi_Temp_OS=P112** (LA CH12): **P112 = !P409**, so the Pi
+  (which expects active-high over-temp — verified on hardware) sees **cool=LOW,
+  over-temp=HIGH**. The LM75BD
   needs SDA/SCL bus pull-ups; the OS line needs a pull-up too (the firmware also
   enables the internal pull-up on P409).
 - **PiSounder → Sounder forwarding (P101 → P407).** The Raspberry Pi commands the

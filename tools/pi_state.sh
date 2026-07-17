@@ -67,7 +67,7 @@ read_one() {
     en   = pien  ? "ENABLED " : "disabled";
     fsw  = fs ? "released" : "PRESSED ";           # P410 low = pressed
     prm  = permit ? "PERMIT" : "no-permit";
-    split("OFF UP_SD UP_HVDC ON DN_HVDC DN_SD", psn, " "); pss = (ps in psn)? psn[ps+1] : ps;
+    split("OFF UP_SD UP_HVDC ON DN_HVDC DN_SD", psn, " "); pss = psn[ps+1] ? psn[ps+1] : ps;
     sig  = sigen ? "driving" : "LOW   ";
     mode = treat ? "Monopolar" : "Bipolar ";
     rlys = rly   ? "HIGH" : "LOW ";
