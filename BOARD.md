@@ -166,6 +166,17 @@ J-Link (`PIDR 0x40040086` bit10 = P410, `PODR 0x40040040` bit7 = P207).
     non-blocking). **Safe boot = OFF**: SD shutdown (P102 HIGH), HVDC off (P014
     LOW), signals GPIO-low. The GPT counters + heartbeat never stop, so the
     footswitch/Temp_OS/Sounder mirrors and RLY keep running regardless.
+    - **LA-measured sequence timing** (Kingst LA, real Pi + footswitch, verified
+      across 3 release + 2 press cycles, all repeatable to ~1 ms):
+      - **Power-UP** (from footswitch press): +20 ms debounce → permit; **+120 ms
+        SD=run** → **+220 ms HVDC=on** → **+320 ms signals on**. Order: power stage
+        first, RF signals last (note SD also settles ~100 ms after permit, not
+        instant).
+      - **Power-DOWN** (from footswitch release): +20 ms debounce → **signals OFF
+        immediately (~+20 ms)** → **+120 ms HVDC=off** → **+220 ms SD=shutdown**.
+        Order: RF signals killed first (fast safety path), power stage last.
+      - 20 ms footswitch debounce confirmed on the P207 mirror every cycle;
+        ~100 ms settle between each power-chain step as designed.
   - **PiPWM (P104 = GTIOC1B) → HV-PSU voltage → PWM-DAC + LH/RH duty.** GPT1 input
     capture measures the incoming PWM duty continuously and maps it **per treatment
     mode** to the HV-PSU control voltage and the LH/RH calibration curve — see the
