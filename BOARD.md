@@ -199,6 +199,55 @@ J-Link (`PIDR 0x40040086` bit10 = P410, `PODR 0x40040040` bit7 = P207).
   USB-serial adapter must be passed through first.) The 60/120 MHz SCI clock is
   handled by `R_SCI_UART_BaudCalculate` at runtime, so the baud is exact.
 
+## Hardware validation (Kingst LA + real Raspberry Pi)
+
+End-to-end validation with the **production Raspberry Pi driving the real control
+lines** and the Kingst LA on the signal pins. For each app intensity the LA
+measured the incoming **PiPWM** duty and the resulting **DAC** (P500), **LH/RH**
+(P400/P401, 500 kHz) duties and **HVDC/SD** levels; HV is the firmware's mapped
+control voltage (DAC × 5 V). Both modes track their calibration exactly.
+*(LH/RH read ~480 kHz only from 24 MHz-sampling quantization; the GPT is exact
+500 kHz. PiPWM shows ~±1 % RPi software-PWM jitter, which the firmware's
+per-period measurement smooths into a steady DAC.)*
+
+**Bipolar** (PiTreatEn HIGH; PiPWM 50–85 % → HV 0–2.5 V → DAC 0–50 %; LH/RH 45→30 %):
+
+| App intensity | PiPWM | HV (calc) | DAC | LH/RH |
+|--------------:|------:|----------:|----:|------:|
+| 20 % | 56.9 % | 0.49 V | 9.8 % | 45.0 % |
+| 30 % | 59.5 % | 0.68 V | 14.0 % | 45.0 % |
+| 40 % | 63.6 % | 0.97 V | 20.0 % | 42.5 % |
+| 50 % | 66.7 % | 1.19 V | 24.5 % | 38.8 % |
+| 60 % | 70.9 % | 1.49 V | 30.0 % | 35.0 % |
+| 70 % | 74.0 % | 1.71 V | 34.2 % | 33.0 % |
+| 80 % | 78.0 % | 2.0 V | 40.0 % | 30.0 % |
+| 90 % | 81.0 % | 2.21 V | 44.3 % | 30.0 % |
+| 100 % | 85.1 % | 2.5 V | 50.0 % | 30.0 % |
+
+**Monopolar** (PiTreatEn LOW; PiPWM 50–100 % → HV 0–3.5 V → DAC 0–70 %; LH/RH 35→22 %):
+
+| App intensity | PiPWM | HV (calc) | DAC | LH/RH |
+|--------------:|------:|----------:|----:|------:|
+| 0 % | 0 % (no PWM) | 0 V | 0 % | 35.0 % |
+| 10 % | 53.8 % | 0.27 V | 5.4 % | 35.0 % |
+| 20 % | 58.6 % | 0.60 V | 12.5 % | 35.0 % |
+| 30 % | 63.8 % | 0.97 V | 19.6 % | 35.0 % |
+| 40 % | 69.0 % | 1.33 V | 26.8 % | 35.0 % |
+| 50 % | 73.5 % | 1.65 V | 33.0 % | 33.3 % |
+| 60 % | 78.9 % | 2.02 V | 40.5 % | 30.0 % |
+| 70 % | 83.9 % | 2.37 V | 47.4 % | 30.0 % |
+| 80 % | 89.0 % | 2.73 V | 54.5 % | 30.0 % |
+| 90 % | 94.0 % | 3.08 V | 61.5 % | 28.7 % |
+| 100 % | 99.0 % | 3.43 V | 68.2 % | 23.1 % |
+
+Observations: the Pi encodes intensity as PiPWM duty across each mode's input
+window (Bipolar ≈ 50 %+0.35·I, Monopolar ≈ 50 %+0.5·I; **0 % = no PiPWM**), so
+**DAC ≈ I/2** (Bipolar) / **I·0.7** (Monopolar). The PiPWM clamp holds HV/DAC at
+their ceilings. **Temp_OS active-high** (P112=!P409) was confirmed against the
+real Pi (the straight/active-low mirror falsely tripped the Pi's over-temp
+warning; inverting cleared it). Power-chain up/down sequence timing is recorded
+in the treatment-permit block above.
+
 ## RA6T1 pin facts worth remembering
 
 - GPT GTIOC pins use PSEL `00011b` → FSP `IOPORT_PERIPHERAL_GPT1`.
