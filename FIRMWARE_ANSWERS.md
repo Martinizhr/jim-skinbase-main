@@ -2,7 +2,7 @@
 
 Reply to `bench/FIRMWARE_REQUIREMENTS_RevA.md`, **revision 2** (commit `c4be582` on `origin/bench`), written 14 December 2026 by the firmware-side assistant. Baseline `3ad40f1`, branch `rev-a-transformer`.
 
-**Status (update 3, 14 December 2026, late): base changed as bench notes 2 and 4 ask, PC test passes, pushed.** Still nothing flashed and nothing measured on a board. Q14 and the swept start follow in the next pushes.
+**Status (update 3, 14 December 2026, late): base changed as bench notes 2 and 4 ask, PC test passes, pushed.** Still nothing flashed and nothing measured on a board. Q14 is answered (section "Q14" after Q13). The swept start follows in the next push.
 
 Read in this order: "Response to bench notes 2 and 4" (new), "Response to bench reply 1", then "What is implemented" and "Verification". The answers Q1 to Q13 and objections O1 to O12 are as first written, apart from notes marked *(update 2)* or *(update 3)*.
 
@@ -218,6 +218,52 @@ All [code] plus [manual, UM 22.3.3.2].
 **O11. D1 at 40 % against the full ceiling (new in revision 2).** Section 1 says 40 % was tested up to 150 V bus and that above it only 35 % has been run. The full ceiling of V2 is about 213 V. With the bring-up ceiling (30 V) there is no conflict. Before a build with the full ceiling is used, either 40 % has to be measured above 150 V, or the duty has to fall back to 35 % above a command of about 3.5 V. D1 says "fixed", so I will implement fixed 40 % and not add such a fallback unless told.
 
 **O12. The slow fall of the bus (new in revision 2).** Three consequences for the firmware. First, the downward ramp of V4 will run as specified, but as you write, the output will not follow it. Second, the 3000 ms lockout rests on a decay that has only been measured with the drive running. After S4 the drive is off, the decay is slower and unmeasured, so the lockout may be too short. Third, the only real cure is a measurement of the bus by the MCU (Q3). Until then the lockout is a guess with a constant.
+
+### Q14. Can the LH/RH frequency be changed while the drive runs?
+
+**Yes: glitch-free, both outputs together, in steps of one timer count. Not every period, but every 8 periods or slower, which is far more than the sweep needs.** All [manual] unless marked.
+
+**What the timer does by itself**
+
+- The period register has a buffer. A new period written to the buffer is taken over **at a period end** (UM 22.3.2.1). The FSP driver already switches this buffer on [code].
+- The four edge values (start and end of the LH pulse, start and end of the RH pulse) have buffers too, taken over **at the same period end** (UM 22.3.3.2).
+- So if the new period and the new edge values are all written inside one period, they all take effect together at the next period end. No pulse is cut, no edge moves in mid-period.
+- One count is 8.33 ns. Near 650 kHz one count is a step of 3.5 kHz, near 500 kHz it is 2.1 kHz. The exact start value is 185 counts = 648.6 kHz.
+
+**The condition: all writes inside one period**
+
+- A period is 1.5 to 2 µs, that is 185 to 240 CPU clock cycles. The writes themselves take about 10 cycles. The firmware therefore has to begin them early in a period, which means it must be synchronised to the timer.
+- The natural way is the timer's own period-end interrupt: it fires at a period end, the writes follow within the first third of the next period, and they take effect at that period's end.
+- **An interrupt on every period is not possible.** 185 cycles is less than interrupt entry, the driver's handler and exit need together. This is why "every period" is a no.
+- The timer has a built-in interrupt divider (interrupt skipping, UM 22.4.2): it can raise the interrupt on every 2nd to 8th period only. GPT6 is one of the channels that have it. With "every 8th period" there is an interrupt every 12 to 16 µs.
+
+**Is that fast enough?**
+
+| Sweep 185 → 240 counts (55 steps) | One count every | Interrupts available per step |
+|---|---:|---:|
+| in 1 ms | 18 µs | 1.3 |
+| in 2 ms (your default) | 36 µs | 2.6 |
+| in 5 ms | 91 µs | 6.5 |
+
+So 2 ms and 5 ms are comfortable. 1 ms works with almost no reserve: one late interrupt stretches the sweep a little.
+
+**Half a period apart: exact on even periods only**
+
+- The offset between LH and RH is a whole number of counts. On an odd period (185, 187, ...) half a period is not a whole number, so the offset is half a count off: one gap between the pulses is one count (8.3 ns) longer than the other. On even periods it is exact. This cannot be avoided with this timer clock.
+
+**Fixed dead time or fixed percentage: which is easier**
+
+- **Both are equally easy.** Each is one line of integer arithmetic per step. Fixed dead time is marginally simpler and exact: pulse width = half period − dead counts. A fixed percentage needs rounding, so the width would jitter by one count from step to step.
+- With your numbers (24 counts dead time): at 185 counts the pulse is 68 counts = 36.8 % and the gaps are 24 and 25 counts; at 240 counts it is 96 counts = 40.0 % and both gaps are 24.
+
+**What it costs**
+
+- **One more interrupt**, for the timer's period end, switched on only during a sweep. On this board every interrupt needs an entry in two files of the FSP "variant", which lives outside `src/` and is mirrored in `vendor/`. So the swept start touches the variant and the `vendor/` snapshot, which the base did not.
+- **CPU time:** about 1 µs every 12 to 16 µs while the sweep runs, so under 10 % for 2 ms per start. It must have a higher priority than the 1 ms tick, and delays the tick by about 1 µs at a time.
+- **A late interrupt.** If the handler starts too late in a period to finish safely, it must skip that step and take the next interrupt. Even without that guard a split update is harmless here: the old edge values with the new, one count longer, period (or the other way round) are still two complete pulses that cannot overlap, because every edge stays at least 20 counts inside the period. I checked this by arithmetic only.
+- **The first period** of a start can already be at 185 counts: period and edges are loaded while the timer is stopped, as the base does now.
+- **Not possible:** a sweep that runs in the timer hardware alone. Every step needs the CPU.
+- **Verification:** the arithmetic can be tested on the PC. Whether the timer really takes over period and edges at the same period end, and how late the interrupt is in practice, only the logic analyser can show (your T9).
 
 ## What is implemented
 
