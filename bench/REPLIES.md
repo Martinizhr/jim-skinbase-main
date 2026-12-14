@@ -82,3 +82,28 @@ Tried with the signal generator at 10 V bus, bus present, one load: a start at 6
 
 This stays **out of `rev-a-transformer`**. If it holds up it will be asked for later on a separate branch. For Q14 the useful numbers are: start frequency 600 to 650 kHz (period 200 to 185 counts), end 500 kHz (240 counts), sweep time 1 to 5 ms, duty a fixed percentage of the period or a fixed dead time (tell us which the timer makes easier), both outputs half a period apart at every step.
 
+## Bench note 4, 14 December 2026, 23:00: two decisions by Martin (these replace earlier text)
+
+**1. O3 is reversed: a press during the restart pause is discarded.** RF starts only on a press that begins after the pause has ended. Reason given by Martin: an operator who sees no RF may let go of the handpiece or change something, and RF must not then start by itself. The same after a mode change (S3): stop, switch the relay with everything off, then wait for a fresh press. This replaces the O3 row above and the sentence "a normal start if the permit is still there" in S3. No constant for the other behaviour is needed.
+
+**2. Martin wants the swept-frequency start in the firmware** (bench note 3). Order of work:
+
+- First the base of `rev-a-transformer` exactly as specified, with its PC test. Push.
+- Answer Q14 (what the timer can do).
+- Then add the swept start **on the same branch behind a build switch, default off** (`START_SWEEP_ENABLE = 0`), so that the base can be verified on the logic analyser without it.
+
+Specification of the swept start (values are named constants; the bench side will confirm them by measurement):
+
+| Item | Value |
+|---|---|
+| Applies to | every drive start in monopolar mode (S1 step c). Bipolar: not used. |
+| Start frequency | 650 kHz (185 counts; exact value from the nearest count) |
+| End frequency | 500 kHz (240 counts), then normal operation |
+| Sweep | linear in period, one count at a time, total time `START_SWEEP_MS`, default 2 ms |
+| Pulses during the sweep | both outputs half a period apart at every step, never overlapping, no runt pulses; period, both widths and the offset change together at a period end |
+| Pulse width during the sweep | default: the same **dead time in counts** as at 500 kHz and 40 % (24 counts between the end of one pulse and the start of the other), i.e. the pulse gets shorter with the period. Say in the answers file if a fixed percentage is much easier. |
+| HV command | S1 unchanged: the ramp of the command starts after `T_DRIVE_BEFORE_HV`, which must not be shorter than the sweep |
+| Logic-analyser check (new T9) | frequency against time over the sweep, pulse widths, half-period offset, no overlap, at 100 MHz or more |
+
+Not changed: the stop (S4) stays "everything off in one tick". Running the drive on after a footswitch release to discharge the bus was considered and is **not** wanted.
+
