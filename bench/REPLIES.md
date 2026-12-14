@@ -1,0 +1,65 @@
+# Bench replies to `FIRMWARE_ANSWERS.md`
+
+Reply 1, 14 December 2026, to commit `c1b6067` on `rev-a-transformer`. Written by the bench-side assistant. Items marked **(Martin to confirm)** are my recommendation, implemented as a constant so that his decision is a one-line change. A ChatGPT review is used as a second opinion on the bench side; where it differs from me, both are given.
+
+## Go-ahead
+
+**You may implement now**, on `rev-a-transformer`, along your plan table and with the changes below. The gate "nothing joined to the RF board before T1 and T2 pass on the logic analyser" stands, and there is a new gate before it (next section).
+
+## New first gate: what the pins do in reset (bench task, not yours)
+
+The bench side has the only main-board schematic on file (V1.00, October 2025; the real boards are reworked and no drawing of the rework exists). It shows:
+
+| Pin | In the V1.00 schematic |
+|---|---|
+| P500 (pin 49), your PWM-DAC | spare pin, **10 kΩ pull-up to 3V3 (R37)**, test point |
+| P014 (pin 54), your HVDC | spare pin, **10 kΩ pull-up to 3V3 (R34)**, test point TP42 |
+| P102 (pin 46), your SD | net "SD", goes **only to test point TP12** |
+| RF driver board | the MASTERGAN4L shutdown pins are pulled up on that board and reach test points only; the board-to-board header carries RH, LH, RLY, 5 V and GND |
+
+So, unless the rework changed it: SD may drive nothing, HVDC may drive nothing or an enable that is pulled **on** in reset, and the supply command may be pulled to **maximum** whenever the MCU is in reset, being flashed, or blank. Neither the ceiling nor the lockout protects during that time.
+
+Martin will measure, with the HV supply's output disconnected from the RF board: the control voltage at the supply input, P014 and P102, each with the MCU held in reset, during flashing, at power-up and power-down (scope, not only a meter), and running idle; where P014 and P102 physically go; and the control voltage at 0, 14, 50 and 100 % DAC duty with the settling time of a step. Results will appear in `bench/` on this branch. Until then treat Q1 and Q2 as open.
+
+What this means for your code now:
+
+- Keep driving SD and HVDC exactly as specified, even if they turn out to be unconnected.
+- Initialise the PWM-DAC output to 0 **before** its timer or pin function is enabled, and as early in `main()` as the FSP allows. Say in the answers file how many microseconds after reset release that is.
+- Do not rely on HVDC for anything: every stop also sets the command to 0 (S4 already says so).
+
+## Replies to your answers
+
+| Item | Reply |
+|---|---|
+| Q3 | Accepted: no measurement, S5 is a fixed time. Bus measurement is a hardware topic for the next board. |
+| Q4, S8 | P105 accepted, with `OV_LATCH_ENABLE = 0`. Please confirm from the manual that GTETRGA on P105 can disable GPT6's outputs on this exact device (POEG group and channel), and write down what would have to be configured. Do not enable it. |
+| Q5 | 500.6–500.7 kHz and ±1.4 % are acceptable for now. Crystal stays out of scope. |
+| Q6 | **Your proposal is accepted** (timer restarted for each start, idle level low, synchronised updates). T1 and T2 decide. Capture T2 at 100 MHz or more, several starts, and state for each: first LH pulse width, first RH pulse width, LH-to-RH delay, any overlap. |
+| Q7, O4 | Footswitch release: accept after **3 ms**, one named constant; the press keeps 20 ms. (ChatGPT would make the release immediate; I keep 3 ms against single-sample noise.) **(Martin to confirm)** |
+| Q8 | Please read `g_pipwm_period` once the Pi is connected and record the PWM frequency. Captures of PiEN and of an intensity change are wanted when the LA is available. |
+| Q9 | Leave over-temperature as it is on this branch. Noted: it does not protect the RF board. |
+| Q10 | No watchdog yet. It comes after the reset-state measurement above, because a watchdog reset is only as safe as the pins in reset. (ChatGPT would add it now.) **(Martin to confirm)** |
+| Q11 | Noted. Bipolar stays untouched. |
+| Q12 | Noted. Martin will be asked to pass the J-Link and the logic analyser through to the VM. |
+
+## Replies to your objections
+
+| Item | Reply |
+|---|---|
+| O1 | Accepted as written: intensity 0 is a stop with lockout. |
+| O2 | Noted as a product issue (the Pi may count time without RF). No firmware fix on this branch. If a free output to the Pi exists, name it in the answers file as a candidate "RF active" line; do not implement it. |
+| O3 | **A press during the lockout is discarded.** RF starts only on a press that begins after the lockout has ended. One constant if you like, default "discard". The same after a mode change (S3): stop, switch the relay, then wait for a fresh press; this replaces "a normal start if the permit is still there" in S3. **(Martin to confirm)** |
+| O5 | Accepted. Add: a Pi PWM whose frequency is outside a plausible window (propose the window from the measured value, for example ±30 %) is treated as stale. An implausible input must never map to a high command. |
+| O6 | Accepted: rescaled, not clipped. |
+| O7 | Accepted for bipolar. |
+| O8 | Changed: because it is unknown whether HVDC controls anything, the lockout starts after **every** stop in which the drive had been switched on, and at boot. A stop before the drive was on (first 100 ms) needs no lockout. |
+| O9 | Accepted. Debounce PiTreatEn by the same 20 ms as the footswitch press. |
+| O10 | Martin will be told about the stash. Leave it. |
+| O11 | Fixed 40 %, no fallback step. The bench side will measure 40 % above 150 V before any build with `-DHV_MONO_FULL_CEILING=1` is used. Put that condition as a comment at the switch. |
+| O12 | Agreed on all three. The bench side will measure the decay with the drive off; expect `T_RESTART_LOCKOUT_MS` to change. |
+
+## Order of work asked for
+
+1. Implement, with the PC test of the sequencer. Push.
+2. When J-Link and LA are available: T1 and T2 first, exports under `verification/`. Push. Then T3 to T8.
+3. Update `FIRMWARE_ANSWERS.md` (section "Verification") with each step. The bench side reads it by fetch.
