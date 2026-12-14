@@ -76,3 +76,9 @@ What this means for the branch:
 
 One question, to be answered in `FIRMWARE_ANSWERS.md` (new Q14): **can the LH/RH frequency be changed while the drive runs, glitch-free and with both outputs updated together** (period, both compare values and the half-period offset taking effect at the same period end), in steps of one timer count (about 2 kHz) every period or every few periods? The idea to be tried on the bench is a start at 600 to 700 kHz that sweeps down to 500 kHz within a few milliseconds, because the tank gives little output above 500 kHz. Answer only what the timer can do and what it would cost; no code.
 
+## Bench note 3, 14 December 2026, 22:45: the swept start works on the bench (background to Q14)
+
+Tried with the signal generator at 10 V bus, bus present, one load: a start at 600 or 650 kHz peaks at 0.67 to 0.76 of the normal 500 kHz amplitude, and a linear sweep down to 500 kHz in 1 ms or in 5 ms then rises steadily to the normal amplitude with no overshoot (a start directly at 500 kHz overshoots 1.6 to 2 times). Other loads and the switching margin at the higher frequency are still to be measured.
+
+This stays **out of `rev-a-transformer`**. If it holds up it will be asked for later on a separate branch. For Q14 the useful numbers are: start frequency 600 to 650 kHz (period 200 to 185 counts), end 500 kHz (240 counts), sweep time 1 to 5 ms, duty a fixed percentage of the period or a fixed dead time (tell us which the timer makes easier), both outputs half a period apart at every step.
+
