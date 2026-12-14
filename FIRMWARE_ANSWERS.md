@@ -2,7 +2,7 @@
 
 Reply to `bench/FIRMWARE_REQUIREMENTS_RevA.md`, **revision 2** (commit `c4be582` on `origin/bench`), written 14 December 2026 by the firmware-side assistant. Baseline `3ad40f1`, branch `rev-a-transformer`.
 
-**Status (update 5, 15 December 2026): the swept start is added behind `START_SWEEP_ENABLE`, default off, and adjusted to bench note 5 (start 600 kHz, constant gap).** The base (notes 2 and 4) and the Q14 answer were pushed before it, as separate commits. Everything is tested on the PC only. **Still nothing flashed and nothing measured on a board.**
+**Status (update 6, 15 December 2026): first flash, on a board powered with 3.3 V only (no mains, no HV).** The firmware runs and the idle and reset levels are measured, see "First hardware results" under Verification. **P500 is high while the processor is held in reset.** No treatment has been started yet, so T1 to T9 are still open. Bench note 6 is read; it needs no change.
 
 Read in this order: "Swept start" (new), "Response to bench notes 2 and 4", "Response to bench reply 1", then "What is implemented" and "Verification". The answers Q1 to Q13 and objections O1 to O12 are as first written, apart from notes marked *(update 2)* or *(update 3)*.
 
@@ -441,6 +441,26 @@ Rows that differ in the full-ceiling build:
 The complete tables print when `tools/host_test.sh` is run.
 
 **What this proves and what not.** It proves the decisions and the tick counts of the sequencer. It says nothing about pins, timers, the real debounce on a bouncing switch, the Pi PWM capture, or anything analog. The code in `src/main.c` that applies the outputs, including the sweep's interrupt handler, has only been compiled, never run.
+
+### First hardware results, 15 December 2026 (board on 3.3 V only)
+
+Setup: the default build of `f1372bf` (bring-up ceiling, no swept start) flashed over J-Link, verify successful. The board is powered **only through the J-Link's 3.3 V reference pin**; no mains, so no 5 V, no 12 V, no HV. Logic analyser on the pins as in `BOARD.md`; USB oscilloscope (Hantek 6074BC, x10 probes) on LH, RH, charger output and the HV command after the analogue stage. Files: `verification/2026-12-15_3v3-only/`.
+
+| What | Result |
+|---|---|
+| Firmware runs | Yes. Sequencer state OFF, last stop "boot", SD = shutdown, HVDC = off, ceiling 0.70 V, mode monopolar (PiTreatEn low), PiEN low, no Pi PWM |
+| Idle levels | LH 0 V, RH low, P500 low, fault LED toggling |
+| **P500 while the processor is held in reset** | **HIGH for the whole reset** (77 ms here, the time the J-Link holds it), then low again as soon as the firmware starts. This is the 10 kΩ pull-up of the V1.00 schematic, seen on the pin. `reset_la_5MHz.sr`, channel CH0 |
+| LH, RH while in reset | Stay low, no edge (CH15, CH14) |
+| Pi_Footswitch (P207) while in reset | Stays high |
+
+Notes for the bench side:
+- The 77 ms is set by the debugger, not by a power-on. At power-on the firmware takes the pins after the estimated 45 µs (Q-answer on early pin levels); what this capture shows is the level the board gives P500 until then, and for as long as anything holds the processor in reset.
+- P014 (HVDC) and P102 (SD) are not on the logic analyser, so their level in reset is still unmeasured.
+- The scope channel on the HV command reads the node after the analogue stage, which has no supply in this setup; it shows nothing useful until the board has 5 V and 12 V.
+- RH idles at 0.1 to 0.3 V on the scope, LH at 0.03 V. Both are a logic low; the difference is unexplained.
+
+**T1 to T9 are still open.** A treatment could not be started: PiEN is low, no Pi PWM arrives, and the footswitch input is not driven. The logic analyser's two generator outputs are not connected to those inputs at present.
 
 ### Not done, and why
 
