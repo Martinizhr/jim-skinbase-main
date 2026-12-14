@@ -28,7 +28,7 @@ What it touches beyond `src/`: one interrupt entry in the FSP variant (slot 11, 
 
 For reading on the bench: the status line has `PER=` (current period in counts, 240 = 500 kHz), and over J-Link `g_sweep_starts`, `g_sweep_done` and `g_sweep_late`.
 
-**Bench note 5.** Read after the first push of the swept start. The constant gap was already what was implemented. The start frequency default is changed to 600 kHz. Your note says Martin still has to confirm 600 against the 650 kHz he named; until he does, 600 is the default and 650 is one build flag away. The oscillator range (493 to 507 kHz) needs nothing from the firmware.
+**Bench note 5.** Read after the first push of the swept start. The constant gap was already what was implemented. The start frequency default is changed to 600 kHz. Martin has confirmed 600 kHz (your revision of note 5, `a0858d6`); 650 kHz stays available with one build flag. The oscillator range (493 to 507 kHz) needs nothing from the firmware.
 
 **Open, for T9 on the logic analyser:** whether the timer really applies period and edges at the same period end; how many steps are postponed in practice; the first period after the start. If `g_sweep_late` is not 0 after a sweep, the sweep took a little longer than 2 ms; it cannot produce a wrong pulse.
 
