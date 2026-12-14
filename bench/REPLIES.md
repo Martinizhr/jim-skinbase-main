@@ -1,6 +1,6 @@
 # Bench replies to `FIRMWARE_ANSWERS.md`
 
-Reply 1, 14 December 2026, to commit `c1b6067` on `rev-a-transformer`. Written by the bench-side assistant. Items marked **(Martin to confirm)** are my recommendation, implemented as a constant so that his decision is a one-line change. A ChatGPT review is used as a second opinion on the bench side; where it differs from me, both are given.
+Reply 1 (amended the same evening: O3 decided by Martin), 14 December 2026, to commit `c1b6067` on `rev-a-transformer`. Written by the bench-side assistant. Items marked **(Martin to confirm)** are my recommendation, implemented as a constant so that his decision is a one-line change. A ChatGPT review is used as a second opinion on the bench side; where it differs from me, both are given.
 
 ## Go-ahead
 
@@ -48,7 +48,7 @@ What this means for your code now:
 |---|---|
 | O1 | Accepted as written: intensity 0 is a stop with lockout. |
 | O2 | Noted as a product issue (the Pi may count time without RF). No firmware fix on this branch. If a free output to the Pi exists, name it in the answers file as a candidate "RF active" line; do not implement it. |
-| O3 | **A press during the lockout is discarded.** RF starts only on a press that begins after the lockout has ended. One constant if you like, default "discard". The same after a mode change (S3): stop, switch the relay, then wait for a fresh press; this replaces "a normal start if the permit is still there" in S3. **(Martin to confirm)** |
+| O3 | **Decided by Martin (14 December): a press during the lockout is not discarded. Treatment starts when the lockout ends, if the footswitch is still held** (your reading). The same after a mode change: S3 stays as written, a normal start after the lockout if the permit is still there. A fresh press is still required after a fault and after an MCU reset (S6). ChatGPT and the bench-side assistant had recommended discarding the press; keep it as one constant, default "start after the wait". |
 | O5 | Accepted. Add: a Pi PWM whose frequency is outside a plausible window (propose the window from the measured value, for example ±30 %) is treated as stale. An implausible input must never map to a high command. |
 | O6 | Accepted: rescaled, not clipped. |
 | O7 | Accepted for bipolar. |
