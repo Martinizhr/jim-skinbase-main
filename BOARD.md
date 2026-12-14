@@ -8,6 +8,14 @@ MCU facts: Cortex-M4F, 512 KB flash @ 0x0, 64 KB SRAM @ 0x1FFE0000, core clock
 **120 MHz** (PLL ×12 ÷2 from the 20 MHz HOCO; PCLKD 120 MHz, PCLKB/FCLK 60 MHz).
 See `CLAUDE.md` for build/flash + clock details.
 
+> **Branch `rev-a-transformer` (December 2026): the treatment sequence below is
+> new and has NOT been flashed or measured on a board yet.** Logic is tested on the
+> PC only (`tools/host_test.sh`). Everything marked "baseline `3ad40f1`" was measured
+> in June/July 2026 with the previous firmware. Requirements:
+> `bench/FIRMWARE_REQUIREMENTS_RevA.md` + `bench/REPLIES.md` on branch `origin/bench`; answers and open checks:
+> `FIRMWARE_ANSWERS.md`. **Do not flash this branch into a main board that is
+> connected to the RF driver until LA checks T1 and T2 have passed.**
+
 ## Signal connections
 
 | Signal | MCU pin | LQFP-64 pin | Peripheral / function | Logic-analyzer ch | Notes |
@@ -15,7 +23,7 @@ See `CLAUDE.md` for build/flash + clock details.
 | Fault light (LED) | P106 | 42 | GPIO output | CH1 | Active-high LED; used as blink/heartbeat |
 | **RH** | **P400** | 1 | **GTIOC6A** (GPT ch6) | **CH14** | Phase-shifted PWM, lags LH by 180°; 5 V-tolerant |
 | **LH** | **P401** | 2 | **GTIOC6B** (GPT ch6) | **CH15** | Phase-shifted PWM (same duty as RH); 5 V-tolerant |
-| **PWM-DAC** | **P500** | 49 | **GTIOC11A** (GPT ch11) | **CH0** | 1 kHz PWM → RC low-pass = DC; duty set from PiPWM (gated by the treatment permit) |
+| **PWM-DAC** | **P500** | 49 | **GTIOC11A** (GPT ch11) | **CH0** | 1 kHz PWM → RC low-pass = HV command; duty = slew-limited HV command; pin is GPT only while HVDC is on, else driven low |
 | **Footswitch** | **P410** | 13 | GPIO input (polled, debounced) | (drive via LA PWM1 for test) | **Low = depressed**; **treatment interlock** (must be pressed to run); internal pull-up; 5 V-tolerant |
 | **Pi_Footswitch** | **P207** | 21 | GPIO output | **CH13** | To Raspberry Pi; mirrors the footswitch state |
 | **I2C SCL** | **P205** | 23 | **SCL1_A** (IIC ch1) | — | LM75BD clock; 100 kHz; 5 V-tolerant (middle drive) |
@@ -27,7 +35,8 @@ See `CLAUDE.md` for build/flash + clock details.
 | **PiTreatEn** | **P111** | 36 | GPIO input | **CH8** | Mode from Pi (Pi-inverted): **HIGH = Bipolar, LOW = Monopolar**. RLY = its electrical inverse |
 | **PiEN** | **P200** | 27 | GPIO input | **CH9** | Master enable from Pi: **high = Enabled, low = Disabled**. NMI pin (NMI off) |
 | **PiPWM** | **P104** | 44 | **GTIOC1B** (GPT ch1) | **CH11** | PWM from Pi; duty measured by GPT1 input capture; not 5 V-tolerant |
-| **RLY** | **P408** | 15 | GPIO output | — (no probe) | Relay; driven to the **inverse** of PiTreatEn; 5 V-tolerant |
+| **RLY** | **P408** | 15 | GPIO output | — (no probe) | Relay; **inverse** of PiTreatEn, but it only changes while everything is off (S3); 5 V-tolerant |
+| *(reserved)* OV latch | P105 | 43 | GPIO input (IRQ0 / GTETRGA capable) | — | **Proposal, not wired, not read** (`OV_LATCH_ENABLE 0` in `main.c`): future over-voltage latch from the RF board → fault stop |
 | **SD** | **P102** | 46 | GPIO output | — | Power-stage shutdown: **LOW=run, HIGH=shutdown** (safe boot HIGH); 3.3 V only |
 | **HVDC** | **P014** | 54 | GPIO output | — | HV DC enable: **HIGH=on, LOW=off** (safe boot LOW); analog pin as GPIO, 3.3 V only |
 | **Debug TX** | **P302** | 30 | **TXD2** (SCI ch2) | — | Debug console out → TRS3232ECDR → RS-232; 115200-8N1 |
@@ -78,20 +87,32 @@ J-Link (`PIDR 0x40040086` bit10 = P410, `PODR 0x40040040` bit7 = P207).
     period later (120-count offset).
   - GPT **one-shot pulse mode** (saw-wave) — lets each output's leading/trailing
     edge be placed independently (LH = GTCCRE/F, RH = GTCCRC/D).
-  - **Duty is set from the HV-PSU calibration curve** (below), not a fixed/swept
-    value. **Hard cap 45 %** (`PWM_MAX_DUTY_PM`): at ≥50 % the two pulses overlap;
-    staying below means no dead time needed.
+  - **Duty:** Monopolar **fixed 40.0 %** (96 counts; `MONO_LHRH_DUTY_PM` in
+    `src/treat_seq.h`; 350 = 35.0 % = 84 counts is the fallback with more
+    switching margin). Bipolar follows its
+    calibration curve (below). **Hard cap 45 %** (`LHRH_MAX_DUTY_PM`): at ≥50 % the
+    two pulses overlap; staying below means no dead time needed.
+  - **The timer runs only during treatment** (`drive_start()` / `drive_stop()` in
+    `main.c`). Start: counter stopped and cleared, four edge values loaded and
+    force-transferred, pins switched to the timer while its output is low, counter
+    started → the first LH pulse begins 4 counts later with full width, RH half a
+    period after it. Stop: pins to plain low, then the counter stops. `stop_level`
+    is **LOW** (UM fig. 22.35). A duty change while running (Bipolar only) is
+    written in the first half of a period so both outputs change at the same
+    period end. **Unverified on hardware.**
 - **PWM-to-DC / PWM DAC (GPT channel 11 → P500)** — 1 kHz saw-wave PWM through an
-  RC low-pass = the **HV-PSU control voltage** (DAC 100 % duty = 5 V). Its duty is
-  set each GPT11 overflow (the 1 kHz "tick" ISR, NVIC IRQ0) from the measured
-  PiPWM duty; gated off (P500 low) when the treatment permit (PiEN + footswitch) is
-  not met.
-- **HV-PSU control + LH/RH calibration (PiPWM → DAC + LH/RH duty).** PiPWM maps
-  linearly to the HV-PSU control voltage (= PWM-DAC level; DAC 100 % = 5 V), and
-  the LH/RH duty drops as the HV voltage rises to keep the RF output stable. Both
-  the input range and the curve are **per treatment mode** (PiTreatEn → `g_treaten`;
-  curves `g_lhrh_curve_bipolar` / `g_lhrh_curve_monopolar` in `src/main.c`). Read
-  live with `tools/pi_state.sh` (`mode | PiPWM% → HV V, DAC%, LH/RH%`).
+  RC low-pass = the **HV-PSU control voltage / HV command** (DAC 100 % duty =
+  `HV_PSU_FULL_MV` = 5 V, an assumption — the filter and the real voltage were never
+  measured). Its duty is set each GPT11 overflow (the 1 kHz "tick" ISR, NVIC IRQ0)
+  from the sequencer's **slew-limited** HV command. P500 is switched to the timer
+  only while HVDC is on; otherwise it is a plain output driven low.
+- **HV command + LH/RH duty (PiPWM → DAC + LH/RH duty).** PiPWM maps linearly to
+  the HV command (= PWM-DAC level; DAC 100 % = 5 V). Input range, ceiling and duty
+  rule are **per treatment mode** (constants in `src/treat_seq.h`, logic in
+  `src/treat_seq.c`). The value the Pi asks for is the *target*; the value applied
+  to the DAC follows it through a **slew limiter** (`HV_SLEW_FULL_SCALE_MS` = 500 ms
+  for 0↔5 V, i.e. 10 mV per ms, up and down, both modes). Read live with
+  `tools/pi_state.sh` or the UART line.
 
   **Bipolar (PiTreatEn HIGH → RLY LOW): PiPWM 50–85 % → HV 0–2.5 V → DAC 0–50 %.**
 
@@ -104,27 +125,34 @@ J-Link (`PIDR 0x40040086` bit10 = P410, `PODR 0x40040040` bit7 = P207).
   | 2.0      | 78.0 %     | 40 %        | 30 %       |
   | 2.5      | 85.0 %     | 50 %        | 30 %       |
 
-  **Monopolar (PiTreatEn LOW → RLY HIGH): PiPWM 50–100 % → HV 0–3.5 V → DAC 0–70 %** (capped
-  at 3.5 V, the bench upper stress limit).
+  **Monopolar (PiTreatEn LOW → RLY HIGH): PiPWM 50–100 % → HV 0 … ceiling,
+  LH/RH fixed 40.0 %** (Rev A transformer; the old voltage-dependent table is gone).
 
-  | HV-PSU V | PiPWM duty | PWM-DAC duty | LH/RH duty |
-  |---------:|-----------:|------------:|-----------:|
-  | 0.0–1.5  | 50–71.4 %  | 0–30 %      | 35 %       |
-  | 2.0      | 78.6 %     | 40 %        | 30 %       |
-  | 2.5–3.0  | 85.7–92.9 %| 50–60 %     | 30 %       |
-  | 3.5      | 100.0 %    | 70 %        | 22 %       |
+  | Build | Monopolar ceiling | PiPWM 100 % gives | About (42.6 V bus per V) |
+  |---|---:|---:|---:|
+  | **default (bring-up)** | `MONOPOLAR_HV_BRINGUP_MAX_MV` = **700 mV** | DAC 14 % | 30 V bus |
+  | `-DHV_MONO_FULL_CEILING=1` | `MONOPOLAR_HV_MAX_MV` = **5000 mV** | DAC 100 % | 213 V bus |
 
-  **Validated on the LA at 120 MHz** (Pi driving, both modes, ~59 % PiPWM):
+  **The bring-up switch:** a normal build has the 700 mV ceiling. The 5000 mV ceiling
+  (Martin's decision of 14 Dec 2026) is built only by adding
+  `-DHV_MONO_FULL_CEILING=1` to `build_flags` in `platformio.ini`. The whole Pi range
+  is rescaled to the active ceiling (not clipped). **Condition for the full ceiling:**
+  40 % duty is bench-measured only up to 150 V of bus; the bench side must measure it
+  above 150 V before a full-ceiling build is used. The active ceiling is printed at
+  boot (`BRING-UP` / `FULL`) and in every status line (`CEIL=`).
+
+  **Validated on the LA at 120 MHz, baseline `3ad40f1`** (Pi driving, both modes, ~59 % PiPWM):
   Bipolar → LH/RH **45.0 % @ 500.6 kHz**, DAC 12.7 % @ 1 kHz; Monopolar → LH/RH
   **35.0 % @ 500.7 kHz**, DAC 12.5 % @ 1 kHz. The mode tracks the Pi UI (with the
   inverted P111 polarity) and the LH/RH duty steps per the curve; 500 kHz + exact
   duties confirm the 240-count period and ~0.42 % resolution.
 - **Footswitch → Pi forwarding (P410 → P207)** — the footswitch input (P410,
-  active-low) is mirrored onto Pi_Footswitch (P207) with **debounce**. P410 is
-  polled inside the 1 kHz PWM-DAC ISR; a change is forwarded only after the level
-  holds for 20 ms (`FS_DEBOUNCE_TICKS`), rejecting mechanical bounce. Straight-
-  mirror polarity (P410 low/pressed → P207 low). No dedicated interrupt — reuses
-  the GPT11 1 kHz tick. Verified: P207 tracks P410 (released→pressed→released).
+  active-low) is polled inside the 1 kHz tick and debounced **asymmetrically**: a
+  press is accepted after 20 ms (`FS_PRESS_DEBOUNCE_MS`, rejects bounce), a release
+  after 3 ms (`FS_RELEASE_DEBOUNCE_MS`), because the release stops treatment. The
+  same debounced state feeds the sequencer and the Pi_Footswitch mirror (P207,
+  straight polarity: pressed → low). Baseline `3ad40f1` used 20 ms both ways
+  (LA-verified then); the 3 ms release is not yet measured.
 - **LM75BD temperature sensor (I2C ch1, P205/P206) + Temp_OS → Pi (P409 → P112).**
   The LM75BD is on **IIC channel 1** (SCL1_A=P205, SDA1_A=P206) at 7-bit address
   **0x48** (A2:A0 all to GND). FSP `r_iic_master` at 100 kHz (interrupt-driven:
@@ -155,18 +183,54 @@ J-Link (`PIDR 0x40040086` bit10 = P410, `PODR 0x40040040` bit7 = P207).
   internal pull-down, so it must always be driven (Pi or PWM2).
 - **Pi master enable + treatment mode (PiEN / PiPWM / PiTreatEn → signals + RLY).**
   Three Pi-driven control lines reshape the front-end:
-  - **Treatment permit + power chain (PiEN + footswitch → SD/HVDC → LH/RH+DAC).**
-    Treatment is permitted only when **PiEN (P200) is HIGH AND the footswitch (P410)
-    is pressed** (debounced) — PiEN alone is not enough (hard safety interlock). On
-    a permit the power chain sequences up: **SD=run (P102 LOW) → 100 ms → HVDC=on
-    (P014 HIGH) → 100 ms → LH/RH + PWM-DAC enabled** (P400/P401/P500 re-muxed to
-    their GPTs). Dropping the permit tears it down in reverse: signals off
-    immediately → HVDC off after 100 ms → SD shutdown after 100 ms (a permit lost
-    mid power-up aborts into the same power-down). Runs on the 1 kHz tick (precise,
-    non-blocking). **Safe boot = OFF**: SD shutdown (P102 HIGH), HVDC off (P014
-    LOW), signals GPIO-low. The GPT counters + heartbeat never stop, so the
-    footswitch/Temp_OS/Sounder mirrors and RLY keep running regardless.
-    - **LA-measured sequence timing** (Kingst LA, real Pi + footswitch, verified
+  - **Treatment permit + start/stop sequence (Rev A; `src/treat_seq.c`).**
+    **Permit** = PiEN (P200) HIGH **and** footswitch (P410) pressed (debounced)
+    **and** PiPWM present (an edge within 50 ms) **and** no fault **and** "armed"
+    (the footswitch has been seen released since the last reset or fault).
+
+    | Step | What happens | Time (constant) |
+    |---|---|---|
+    | Start a | SD = run (P102 LOW) | on the permit |
+    | Start b | wait | `T_SD_SETTLE_MS` = 100 ms |
+    | Start c | LH/RH on at the mode's duty, HV command 0, P500 low | |
+    | Start d | wait: drive runs before the high voltage | `T_DRIVE_BEFORE_HV_MS` = 20 ms |
+    | Start e | HVDC on (P014 HIGH), P500 to the PWM-DAC at 0 % | |
+    | Start f | HV command ramps from 0 to the Pi's target, first step 1 ms later | `HV_SLEW_FULL_SCALE_MS` = 500 ms full scale |
+    | **Stop** | **same 1 ms tick: LH/RH off, HV command 0 (no ramp), P500 low, HVDC off** | |
+    | Stop + 100 ms | SD = shutdown (P102 HIGH) | `T_SD_SETTLE_MS` |
+    | Lockout | no start until 3000 ms after the stop | `T_RESTART_LOCKOUT_MS` = 3000 ms (provisional: bus decay with the drive off is unmeasured) |
+
+    - **Stop causes** (shown as `STOP=` / `g_stop_reason`): `footswitch`, `PiEN`,
+      `PiPWM` (missing/stale — at intensity 0 the Pi sends no PWM, so that is a
+      stop), `mode` (PiTreatEn changed while active), `fault`, and `boot`.
+    - **Restart lockout:** starts at every stop in which LH/RH had been switched
+      on (HVDC is not relied on), and at every MCU reset (bus assumed charged). A
+      stop during the first 100 ms, before the drive was on, starts none. A press
+      during the lockout starts treatment when the lockout ends, if still held
+      (Martin's decision; `LOCKOUT_DISCARDS_PRESS 1` gives "new press needed").
+    - **Fresh press:** after a reset or a fault, a footswitch that is already held
+      does not start treatment; it must be released and pressed again.
+    - **Input conditioning:** PiTreatEn is debounced 20 ms both ways
+      (`MODE_DEBOUNCE_MS`). A PiPWM period outside 50 Hz–20 kHz
+      (`PIPWM_FREQ_MIN_HZ`/`MAX_HZ`, provisional and wide until the Pi's real
+      frequency is recorded) is ignored; 50 ms of that = PiPWM missing = stop.
+      `g_pipwm_bad_periods` counts them.
+    - **Mode change (relay):** RLY moves only in the OFF/LOCKOUT states. A PiTreatEn
+      change during treatment = stop → SD shutdown → relay switches → lockout →
+      normal start if the permit is still there.
+    - **Fault input:** the path exists (`fault_inputs()` in `main.c`) but no source
+      is enabled. Over-temperature is still only forwarded to the Pi.
+    - **Boot:** SD shutdown, HVDC off, LH/RH/P500 plain low, lockout running. These
+      five pins are driven to those levels in `R_BSP_WarmStart(BSP_WARM_START_RESET)`
+      (`main.c`), about 45 µs after reset release (estimate: 29–32 µs MCU reset wait
+      + ~12 instructions at 2 MHz), i.e. before clock and C start-up; the pin table
+      repeats it in `main()`. **While reset is held, the MCU is blank or is being
+      flashed, the pins float.** The V1.00 schematic (bench side) shows 10 kΩ
+      pull-UPs on P500 and P014, so the HV command may sit at maximum then — open
+      bench measurement, see `bench/REPLIES.md`.
+    - The GPT11 tick never stops, so the footswitch/Temp_OS/Sounder mirrors keep
+      running regardless. Timings above are from the PC test, **not yet LA-measured.**
+    - **LA-measured sequence timing of the PREVIOUS sequence, baseline `3ad40f1`** (Kingst LA, real Pi + footswitch, verified
       across 3 release + 2 press cycles, all repeatable to ~1 ms):
       - **Power-UP** (from footswitch press): +20 ms debounce → permit; **+120 ms
         SD=run** → **+220 ms HVDC=on** → **+320 ms signals on**. Order: power stage
@@ -180,10 +244,10 @@ J-Link (`PIDR 0x40040086` bit10 = P410, `PODR 0x40040040` bit7 = P207).
   - **PiPWM (P104 = GTIOC1B) → HV-PSU voltage → PWM-DAC + LH/RH duty.** GPT1 input
     capture measures the incoming PWM duty continuously and maps it **per treatment
     mode** to the HV-PSU control voltage and the LH/RH calibration curve — see the
-    calibration section above. No PiPWM edge for 50 ms → duty 0 (safe).
+    section above. No PiPWM edge for 50 ms → PiPWM invalid → **loss of permit** (stop).
   - **PiTreatEn (P111) → RLY (P408).** RLY is the **inverse** of PiTreatEn
-    (Pi-inverted polarity: **HIGH/Bipolar → RLY LOW; LOW/Monopolar → RLY HIGH**),
-    straight on the 1 kHz tick.
+    (Pi-inverted polarity: **HIGH/Bipolar → RLY LOW; LOW/Monopolar → RLY HIGH**).
+    It follows PiTreatEn only while everything is off (see mode change above).
   - Verify with `tools/pi_state.sh` (decodes PiEN, footswitch, permit, power-chain
     state, SD/HVDC, mode, PiPWM→HV/DAC/LH-RH, RLY over J-Link) or the SCI2 UART
     console. **No internal pull-down** on P200/P111 — drive them or fit external
@@ -193,13 +257,21 @@ J-Link (`PIDR 0x40040086` bit10 = P410, `PODR 0x40040040` bit7 = P207).
   Mirrors the J-Link debug state (the `pi_state.sh` / `temp_watch` values) as a
   periodic **115200-8N1** ASCII status line (~every 250 ms) so it can be read on a
   serial terminal — no debugger needed. TX-only in practice (RX wired, unused).
-  Line: `PiEN sig mode | PiPWM% HV mV DAC% LH/RH% RLY | T(°C) FS SND OS`, integer-
-  formatted (no float printf). Read it via the RS-232 / USB-serial adapter:
+  Line: `PiEN FS PERMIT ARM SEQ STOP LOCK SD HVDC drv mode | PiPWM% CEIL HVt HV DAC%
+  LH/RH% RLY | T SND OS` — `SEQ` = sequencer state (`OFF LOCKOUT SD_SETTLE DRIVE RUN
+  STOP_SD`), `STOP` = reason of the last stop, `LOCK` = lockout ms left, `CEIL` = active
+  HV ceiling, `HVt` = HV target from the Pi, `HV` = applied (slew-limited) HV command.
+  A boot banner prints the ceiling (`BRING-UP`/`FULL`) and the sequence constants.
+  Integer-formatted (no float printf). Read it via the RS-232 / USB-serial adapter:
   `stty -F /dev/ttyUSB0 115200 raw -echo && cat /dev/ttyUSB0`. (In a VM the
   USB-serial adapter must be passed through first.) The 60/120 MHz SCI clock is
   handled by `R_SCI_UART_BaudCalculate` at runtime, so the baud is exact.
 
 ## Hardware validation (Kingst LA + real Raspberry Pi)
+
+**All of this section is baseline `3ad40f1` (July 2026).** The Bipolar figures still
+describe the mapping and duty curve; the Monopolar table (ceiling 3.5 V, duty
+35→22 %) no longer applies on `rev-a-transformer`.
 
 End-to-end validation with the **production Raspberry Pi driving the real control
 lines** and the Kingst LA on the signal pins. For each app intensity the LA

@@ -27,20 +27,25 @@ channel assignments and **`CLAUDE.md`** for build details and hard‑won gotchas
   Tos=50 °C / Thyst=45 °C.
 - **Footswitch (P410) → Pi_Footswitch (P207)** — debounced level mirror.
 - **PiSounder (P101) → Sounder/buzzer (P407)** — level mirror.
-- **Safety interlock + power chain** — treatment (LH/RH + PWM‑DAC) runs only when
-  **PiEN (P200) HIGH and the footswitch (P410) pressed**; a permit sequences the
-  power chain **SD (P102, low=run) → 100 ms → HVDC (P014, high=on) → 100 ms →
-  outputs**, torn down in reverse on release. Safe boot = everything off.
+- **Safety interlock + start/stop sequence (Rev A, branch `rev-a-transformer` —
+  not yet verified on hardware)** — treatment runs only when **PiEN (P200) HIGH,
+  the footswitch (P410) pressed and PiPWM present**. Start: **SD run → 100 ms →
+  LH/RH on with HV command 0 → 20 ms → HVDC on → HV command ramps up (500 ms full
+  scale)**. Stop: LH/RH, HV command and HVDC off in the same 1 ms tick, SD shutdown
+  100 ms later, then a **3 s restart lockout**. After a reset or fault a fresh
+  footswitch press is required. Logic in `src/treat_seq.c`, PC test
+  `tools/host_test.sh`. Safe boot = everything off.
 - **Pi master‑control:**
   - **PiEN (P200)** — master enable (one half of the treatment permit; see above).
   - **PiPWM (P104 = GTIOC1B)** — incoming PWM whose duty is measured continuously
     by GPT1 input capture and mapped (**per mode**) to the HV‑PSU voltage = PWM‑DAC
-    duty: Bipolar **50–85 % → 0–2.5 V**, Monopolar **50–100 % → 0–3.5 V**. The
-    **LH/RH duty follows a per‑mode bench calibration curve vs HV voltage**
-    (Bipolar 45 %→30 %, Monopolar 35 %→22 %; see BOARD.md).
+    duty: Bipolar **50–85 % → 0–2.5 V**, Monopolar **50–100 % → 0 … ceiling**
+    (default build: **0.7 V bring-up ceiling**; 5.0 V only with
+    `-DHV_MONO_FULL_CEILING=1`). LH/RH duty: **Monopolar fixed 40 %**, Bipolar per
+    its bench curve 45 %→30 % (see BOARD.md).
   - **PiTreatEn (P111) → RLY (P408)** — relay driven to the inverse of the mode
     line (Pi‑inverted polarity: **HIGH = Bipolar → RLY LOW; LOW = Monopolar →
-    RLY HIGH**; RLY stays the electrical inverse of P111).
+    RLY HIGH**); the relay only switches while everything is off.
 - **Debug UART console (SCI ch2 → P302/P301)** — a 115200‑8N1 status line
   (~every 250 ms) mirroring the live state (mode, PiPWM/HV/DAC/LH‑RH, temperature,
   mirrors) out to a TRS3232ECDR → RS‑232, readable on a serial terminal without a

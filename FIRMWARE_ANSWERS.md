@@ -2,7 +2,65 @@
 
 Reply to `bench/FIRMWARE_REQUIREMENTS_RevA.md`, **revision 2** (commit `c4be582` on `origin/bench`), written 14 December 2026 by the firmware-side assistant. Baseline `3ad40f1`, branch `rev-a-transformer`.
 
-**Status: this commit contains the answers only. There is no code on this branch yet.** I wait for the bench side's replies in `bench/REPLIES.md` before implementing. See "Draft that exists locally" near the end for what I have already tried on my own machine.
+**Status (update 2, 14 December 2026): implemented and pushed, after the go-ahead in `bench/REPLIES.md` reply 1 (`ed0fcbe`).** The sequencer logic is tested on the PC. **Nothing is flashed, nothing is measured on a board.** The gates stand: the bench measurement of the pins in reset first, then T1 and T2 on the logic analyser, before anything is joined to the RF board.
+
+New in this update: the section "Response to bench reply 1" directly below, the table "What is implemented", and "Verification". The answers Q1 to Q13 and objections O1 to O12 are as first written, apart from notes marked *(update 2)*.
+
+## Response to bench reply 1
+
+### Changes made because of the reply
+
+| Reply item | What the firmware does now |
+|---|---|
+| D1 (rev. 2) | Monopolar duty fixed 40.0 %, `MONO_LHRH_DUTY_PM = 400` (96 counts). 350 is a one-line fallback |
+| S5 (rev. 2) | `T_RESTART_LOCKOUT_MS = 3000` |
+| O3 (Martin) | A press during the lockout starts treatment when the lockout ends, if still held. The other behaviour is the constant `LOCKOUT_DISCARDS_PRESS = 1`. In both settings a footswitch held across a mode change restarts after the lockout (S3) |
+| O4, Q7 | Footswitch press accepted after 20 ms, release after 3 ms: `FS_PRESS_DEBOUNCE_MS`, `FS_RELEASE_DEBOUNCE_MS`. Side effect: the Pi also sees the release 17 ms earlier, because the Pi_Footswitch output follows the same debounced state |
+| O5 | Pi PWM periods outside a frequency window are ignored: they neither update the duty nor count as "PWM present". 50 ms of that is a missing PWM, so a stop. See the open point below |
+| O8 | The lockout starts at every stop in which LH/RH had been switched on, and at boot. A stop in the first 100 ms (drive not yet on) starts none |
+| O9 | PiTreatEn debounced 20 ms in both directions, `MODE_DEBOUNCE_MS` |
+| O11 | The condition "40 % must be measured above 150 V before a full-ceiling build" is a comment at the switch in `platformio.ini` and at the constant in `src/treat_seq.h` |
+| Reset state | PWM-DAC pin driven low as early as the FSP allows, see below |
+| Q9, Q10, O1, O6, O7 | No change, as agreed: over-temperature only forwarded, no watchdog, intensity 0 is a stop, rescaled ceiling, bipolar shares the sequence |
+
+### PWM-DAC output at 0: how early
+
+- The FSP calls a hook (`R_BSP_WarmStart`, first call) a few instructions after the reset vector, before the clock and the C start-up. The firmware now uses it to drive five pins with plain port-register writes: **P500 (PWM-DAC) low first**, then P014 (HVDC) low, P400/P401 (RH/LH) low, P102 (SD) high.
+- **About 45 µs after the reset line is released. This is an estimate, not a measurement.** It is the MCU's own wait after reset release, 29 to 32 µs [manual, datasheet tRESWT], plus 12 instructions at the 2 MHz the CPU runs at after reset, about 13 µs [counted in the disassembly of the built image]. After a watchdog reset the MCU's own wait is 320 to 390 µs instead [manual].
+- Before this change the first write to these pins was in `main()`, after the oscillator and PLL start-up, which takes milliseconds.
+- P500 stays a plain output at low from then on. It is connected to the PWM timer only in the tick in which HVDC switches on, and the timer's duty is 0 in that tick. Every stop puts the pin back to plain low and the command to 0. Nothing relies on HVDC.
+- **This does not cover the time while reset is held, the MCU is blank, or it is being flashed.** No code runs then, and with the 10 kΩ pull-up of the V1.00 schematic the command sits at maximum. During flashing over SWD the J-Link holds the core halted for seconds. Only a hardware change (pull-down instead of pull-up on P500 and P014) covers that. Your measurement will show how the reworked boards behave.
+- Worth adding to your scope measurement: P500 at power-up and at release of reset, to confirm the 45 µs.
+
+### Q4, S8: can GTETRGA on P105 disable GPT6's outputs? Yes, on this device
+
+From the User's Manual, chapter 21 (POEG) and section 19 (pin functions):
+
+- P105 has GTETRGA as pin function (PSEL = 00010b). GTETRGA is the input of **POEG group A**.
+- Every GPT channel 0 to 12, so also GPT6, chooses its POEG group with `GTINTAD.GRP[1:0]`. Group A is 00b.
+- What the two outputs do when disabled is set per pin in `GTIOR.OADF[1:0]` (GTIOC6A = RH) and `GTIOR.OBDF[1:0]` (GTIOC6B = LH): 10b = pin forced to 0.
+- In group A, `POEGGA.PIDE = 1` enables the pin as a disable source, `POEGGA.INV` selects the active level, `NFEN`/`NFCS` an optional noise filter. A detected input sets the flag `PIDF`, and **the outputs stay disabled until software clears that flag**. So the function is itself a latch, independent of the 1 ms tick and of a hung main loop. `PIDE` can be written only once after a reset.
+
+What would have to be configured (nothing of this is done, `OV_LATCH_ENABLE` stays 0):
+
+1. P105 as GTETRGA input in the pin table.
+2. The FSP module `r_poeg` added to the build (builder patch and a configuration header), opened for group A with the pin trigger and the right polarity.
+3. In the GPT6 configuration: POEG link = group A, disable level low for both outputs. In this FSP version these two settings are only written when a `p_pwm_cfg` structure is supplied, so one must be added.
+4. A way to release the latch: clear `PIDF` only when the pin is inactive again and a fresh footswitch press has been seen (S6).
+
+One limit: POEG acts on the pin only while the pin is connected to the timer. That is the case exactly while the drive runs, so it fits.
+
+### O2: a candidate "RF active" line to the Pi
+
+- **I cannot name a pin that reaches the Pi, because I have no schematic.** The two existing MCU-to-Pi outputs are P207 (Pi_Footswitch) and P112 (Pi_Temp_OS), both in use.
+- Free MCU pins that could carry it [manual, 64-pin package]: P100 (pin 48), P103 (pin 45), P107 (pin 41), P015 (pin 53), P501 (pin 50), P402 (pin 3), P411 (pin 12). P105 is reserved for S8.
+- You have the schematic: please check whether any of these is routed to the Pi connector or to a test point. Not implemented.
+
+### Open points for the bench side
+
+1. **O5, the frequency window.** You asked for a window proposed from the measured Pi PWM frequency, for example ±30 %. **I have no measured value** (Q8 is still open, no hardware was reachable). So the window is provisional and deliberately wide: **50 Hz to 20 kHz**, `PIPWM_FREQ_MIN_HZ` and `PIPWM_FREQ_MAX_HZ`. It already rejects everything below 50 Hz and above 20 kHz. I will narrow it to ±30 % as soon as `g_pipwm_period` has been read with the Pi connected. The counter `g_pipwm_bad_periods` shows rejected periods.
+2. **Q8** (Pi PWM frequency, PiEN and intensity-change captures): open until the J-Link and LA are passed through.
+3. **The 3 ms release** also shortens what the Pi sees. Say so if the Pi side needs the old 20 ms on its mirror.
 
 Each answer names its source:
 
@@ -82,7 +140,7 @@ All [code] plus [manual, UM 22.3.3.2].
 | LH/RH and PWM-DAC | on at +320 ms | off at about +20 ms |
 
 - **Latency from footswitch release to drive off: about 20 ms**, almost all of it the debounce. The release is debounced for 20 ms just like the press. After that the stop happens in the same 1 ms tick.
-- I plan to leave that figure as it is. S4's "same tick" then starts when the debounced state changes. See objection O4.
+- *(update 2)* Changed after reply 1: the release now counts after 3 ms. S4's "same tick" starts when the debounced state changes, so release to drive off is about 3 to 4 ms.
 
 ### Q8. What the Raspberry Pi sends
 
@@ -126,9 +184,9 @@ All [code] plus [manual, UM 22.3.3.2].
 
 **O2. The Pi does not know about the lockout or the fresh-press rule.** The footswitch state is still forwarded to the Pi unchanged. During the 3 s lockout, and after a reset with the footswitch held, the Pi sees "pressed" while no RF is produced. If the Pi counts treatment time or dose from the footswitch, it will count wrongly. There is no line from the MCU back to the Pi that says "RF is on". I have no solution for this inside the firmware alone.
 
-**O3. S5: what "refused" means.** I read it as "delayed": a press inside the lockout starts treatment when the lockout ends, if the footswitch is still held. Reason: S3 asks for "a normal start if the permit is still there" after a mode change, which has to wait for the same lockout. The other reading is that the press is discarded and a new press is needed. Either is a one-line difference. **Martin should choose**, because a start up to 3 s after the press may surprise the operator.
+**O3. S5: what "refused" means.** *(update 2: decided by Martin, "delayed"; implemented with the constant `LOCKOUT_DISCARDS_PRESS`.)* I read it as "delayed": a press inside the lockout starts treatment when the lockout ends, if the footswitch is still held. Reason: S3 asks for "a normal start if the permit is still there" after a mode change, which has to wait for the same lockout. The other reading is that the press is discarded and a new press is needed. Either is a one-line difference. **Martin should choose**, because a start up to 3 s after the press may surprise the operator.
 
-**O4. Footswitch release takes 20 ms to count.** See Q7. If the stop should be faster, the release can be accepted after 2 to 3 ms while the press keeps its 20 ms. I will not change it unless asked.
+**O4. Footswitch release takes 20 ms to count.** *(update 2: now 3 ms.)* See Q7. If the stop should be faster, the release can be accepted after 2 to 3 ms while the press keeps its 20 ms. I will not change it unless asked.
 
 **O5. PWM duty of exactly 0 % or 100 % from the Pi looks like "no PWM".** A constant level has no edges. The measured maximum is 99.0 %, so it works today, with little margin against the Pi's ±1 % jitter. A Pi PWM stuck high now stops treatment, which is the safe direction.
 
@@ -136,9 +194,9 @@ All [code] plus [manual, UM 22.3.3.2].
 
 **O7. The restart lockout and the slew limiter would also apply in bipolar.** They are part of the shared sequence. Bipolar full scale (2.5 V) now takes 250 ms to reach, and a bipolar restart waits out the lockout.
 
-**O8. Proposal: the lockout only starts if HVDC was actually switched on.** A stop during the first 120 ms of a start (before HVDC) would not start a new lockout, because the bus was never charged. At boot the lockout always runs. Say so if you want the lockout after every stop.
+**O8. Proposal: the lockout only starts if HVDC was actually switched on.** *(update 2: changed as you asked, to "if the drive was switched on".)* A stop during the first 120 ms of a start (before HVDC) would not start a new lockout, because the bus was never charged. At boot the lockout always runs. Say so if you want the lockout after every stop.
 
-**O9. S3, relay settling.** The relay would be switched only with everything off, after SD = shutdown. The next start begins with the 100 ms SD settle time before the drive, which also covers the relay's switching time. PiTreatEn is not debounced: a glitch on that line during treatment causes a stop and a lockout.
+**O9. S3, relay settling.** The relay would be switched only with everything off, after SD = shutdown. The next start begins with the 100 ms SD settle time before the drive, which also covers the relay's switching time. PiTreatEn is not debounced: a glitch on that line during treatment causes a stop and a lockout. *(update 2: now debounced 20 ms.)*
 
 **O10. Uncommitted work on `main`.** Martin's working copy of `main` had an uncommitted experiment (monopolar ceiling 4.0 V with an extrapolated 18.5 % duty point). It is superseded by D1 and V2. I stored it in a git stash on my machine. It is not part of this branch.
 
@@ -146,52 +204,131 @@ All [code] plus [manual, UM 22.3.3.2].
 
 **O12. The slow fall of the bus (new in revision 2).** Three consequences for the firmware. First, the downward ramp of V4 will run as specified, but as you write, the output will not follow it. Second, the 3000 ms lockout rests on a decay that has only been measured with the drive running. After S4 the drive is off, the decay is slower and unmeasured, so the lockout may be too short. Third, the only real cure is a measurement of the bus by the MCU (Q3). Until then the lockout is a guess with a constant.
 
-## Planned implementation (nothing of this is on the branch yet)
+## What is implemented
 
-| ID | Plan |
-|---|---|
-| D1, D2 | Monopolar duty fixed, one constant `MONO_LHRH_DUTY_PM = 400` (40.0 %, 96 counts); 350 is the fallback. The monopolar table is deleted |
-| D3, D4, D5 | Unchanged: 45 % cap, 500 kHz, 180°, bipolar table |
-| V1, V2, V6 | `MONOPOLAR_HV_MAX_MV = 5000`, `BIPOLAR_HV_MAX_MV = 2500` |
-| V3 | Bring-up ceiling `MONOPOLAR_HV_BRINGUP_MAX_MV = 700`, active unless `-DHV_MONO_FULL_CEILING=1`; printed at boot and in every status line |
-| V4 | Slew limiter, `HV_SLEW_FULL_SCALE_MS = 500` (10 mV per ms), up and down |
-| V5 | Stale Pi PWM is a loss of permit |
-| S1 | SD run → 100 ms → drive on, HV 0 → `T_DRIVE_BEFORE_HV_MS = 20` → HVDC on → HV ramps, first step 1 ms later |
-| S2 | Timer restarted for each start; synchronised duty updates (Q6) |
-| S3 | Mode change while active: stop, relay switches when everything is off, normal start |
-| S4 | Drive off, HV 0, HVDC off in one tick; SD shutdown 100 ms later |
-| S5 | `T_RESTART_LOCKOUT_MS = 3000` from the stop, and at boot |
-| S6 | Fault input: immediate stop, fresh press required; also after reset |
-| S7 | Boot state all off (pin table unchanged). Between reset and `main()` the pins float, see Q1 |
-| S8 | `OV_LATCH_PIN` = P105, `OV_LATCH_ENABLE = 0` |
-| G1, G2 | Status line and RAM globals extended; `tools/pi_state.sh` updated |
-| G3 | `BOARD.md` and `CLAUDE.md` updated |
+| ID | Implementation | Where |
+|---|---|---|
+| D1, D2 | Monopolar duty fixed, `MONO_LHRH_DUTY_PM = 400`; the monopolar table is deleted | `src/treat_seq.h` |
+| D3, D4, D5 | Unchanged: 45 % cap, 500 kHz, 180°, bipolar table | `src/treat_seq.c`, `src/main.c` |
+| V1, V2, V6 | `MONOPOLAR_HV_MAX_MV = 5000`, `BIPOLAR_HV_MAX_MV = 2500` | `src/treat_seq.h` |
+| V3 | Bring-up ceiling `MONOPOLAR_HV_BRINGUP_MAX_MV = 700`, active unless `-DHV_MONO_FULL_CEILING=1`; printed at boot (`BRING-UP` or `FULL`) and in every status line (`CEIL=`) | `src/treat_seq.h`, `platformio.ini` |
+| V4 | Slew limiter, `HV_SLEW_FULL_SCALE_MS = 500` (10 mV per ms), up and down, both modes | `src/treat_seq.c` |
+| V5, O5 | Stale or implausible Pi PWM is a loss of permit | `src/treat_seq.c`, `src/main.c` |
+| S1 | SD run → 100 ms → drive on, HV 0 → `T_DRIVE_BEFORE_HV_MS = 20` → HVDC on → HV ramps, first step 1 ms later | `src/treat_seq.c` |
+| S2 | Timer restarted for each start, idle level low; synchronised duty updates. **Unverified, see Q6** | `src/main.c` |
+| S3 | Mode change while active: stop, relay switches when everything is off, normal start after the lockout | `src/treat_seq.c` |
+| S4 | Drive off, HV 0, PWM-DAC pin low, HVDC off in one tick; SD shutdown 100 ms later | `src/treat_seq.c`, `src/main.c` |
+| S5 | `T_RESTART_LOCKOUT_MS = 3000` from the stop, and at boot | `src/treat_seq.c` |
+| S6 | Fault input: immediate stop, fresh press required; also after reset. No fault source is enabled | `src/treat_seq.c` |
+| S7 | Safe levels about 45 µs after reset release, again from the pin table in `main()` | `src/main.c` |
+| S8 | `OV_LATCH_PIN` = P105, `OV_LATCH_ENABLE = 0` | `src/main.c` |
+| G1, G2 | Status line: `SEQ=` state, `STOP=` reason, `LOCK=` ms left, `CEIL=`, `HVt=` target, `HV=` applied. Same values as RAM globals; `tools/pi_state.sh` updated | `src/main.c` |
+| G3 | `BOARD.md`, `CLAUDE.md`, `README.md` updated | |
 
-The sequencer, mapping, slew limiter and duty selection will be one hardware-free C file, so that the same code can be stepped in 1 ms ticks on the PC through the cases of section 6. That covers the logic and the tick counts of T2 to T8 without a board. It cannot replace the logic analyser.
+The sequencer, mapping, slew limiter, duty selection and debouncer are one hardware-free C file, `src/treat_seq.c`. `src/main.c` reads the pins, calls it once per 1 ms tick and applies its outputs.
 
-The release files in `firmware/` (`firmware.hex`, `firmware.srec`) will not be updated until the branch is verified on hardware.
-
-## Draft that exists locally
-
-Martin gave me revision 1 of the requirements as a file before the `bench` branch existed, and I started on it. When revision 2 arrived with the rule "answers first, alone", a draft implementation of revision 1 (35 %, 2000 ms) already existed on my machine. I have set it aside on a local branch that is **not pushed**. Nothing of it was flashed. Its sequencer logic passed the PC test for both ceilings; the timer start of Q6 is untested. I will adapt it to revision 2 and to your replies before anything is pushed.
+Not changed: the pin table in the FSP variant, so `vendor/` is untouched. The release files in `firmware/` (`firmware.hex`, `firmware.srec`) still hold the July firmware and will stay so until the branch is verified on hardware.
 
 ## Verification
 
-**Nothing is verified. Nothing was flashed and nothing was measured on a board.** The J-Link and the logic analyser were not reachable from the development VM in this session, and there is no code on this branch yet.
+### Done
 
-All checks of section 6 are open:
+1. **Build.** `pio run -t clean && pio run` succeeds without warnings, for the default (bring-up ceiling) and for `-DHV_MONO_FULL_CEILING=1`. The option bytes are in place and the image is 15.7 KB.
+2. **Sequencer logic on the PC.** `tools/host_test.sh` compiles `src/treat_seq.c` with the PC's compiler and steps it in 1 ms ticks through the cases of section 6. Three builds are run:
+
+| Build | Result |
+|---|---|
+| Default: bring-up ceiling 700 mV | 82 checks, 0 failed |
+| Full ceiling 5000 mV | 81 checks, 0 failed |
+| Option `LOCKOUT_DISCARDS_PRESS = 1` | 83 checks, 0 failed |
+
+In addition nine rules are checked on every simulated tick and none was broken: HVDC never on without drive and SD run; drive never on with SD in shutdown; no HV command without HVDC; HV command never above the ceiling; duty never above 45 %; monopolar duty always the fixed value; the relay never moves while SD = run; the HV command never rises faster than the slew limit, and never falls faster while running.
+
+Selected rows of the default build. Times are 1 ms ticks of the simulated sequencer.
+
+| ID | Check | Got | Expected | Result |
+|---|---|---:|---:|---|
+| T1/D1 | monopolar pulse width in timer counts | 96 | 96 | pass |
+| T8/V3 | Pi PWM 100 % -> PWM-DAC duty (%) | 14 | 14 | pass |
+| T2/S1 | press -> SD = run (ms) | 1 | 1 | pass |
+| T2/S1 | SD = run -> drive on (ms) | 100 | 100 | pass |
+| T2/S1 | HV command while drive runs alone (mV) | 0 | 0 | pass |
+| T2/S1 | HVDC while drive runs alone | 0 | 0 | pass |
+| T2/S1 | drive on -> HVDC on (ms) | 20 | 20 | pass |
+| T2/S1 | HV command in the tick HVDC switches on (mV) | 0 | 0 | pass |
+| T2/S1 | HVDC on -> first HV step (ms) | 1 | 1 | pass |
+| T2/V4 | size of the first HV step (mV) | 10 | 10 | pass |
+| T4/V4 | ramp 0 -> ceiling (ms) | 70 | 70 | pass |
+| T4/V4 | HV command at the end of the ramp (mV) | 700 | 700 | pass |
+| T4/V4 | ramp ceiling -> 0 (ms) | 70 | 70 | pass |
+| T4/V4 | still in RUN after the ramp down | 4 | 4 | pass |
+| T4/V4 | 5 ms after a step to half scale (mV) | 50 | 50 | pass |
+| T3/S4 | release: drive off in the same tick | 0 | 0 | pass |
+| T3/S4 | release: HVDC off in the same tick | 0 | 0 | pass |
+| T3/S4 | release: HV command 0 in the same tick (mV) | 0 | 0 | pass |
+| T3/S4 | release: SD still run | 1 | 1 | pass |
+| T3/S4 | release -> SD = shutdown (ms) | 100 | 100 | pass |
+| T3/S5 | state after the stop = lockout | 1 | 1 | pass |
+| T5/S5 | lockout constant (ms) | 3000 | 3000 | pass |
+| T5/O3 | press 500 ms after stop, held -> start (ms after the stop) | 3000 | 3000 | pass |
+| T5/S5 | state 500 ms after the lockout ended = off | 0 | 0 | pass |
+| T5/S5 | press outside the lockout -> SD = run (ms) | 1 | 1 | pass |
+| S5/O8 | stop before the drive was on: lockout (ms) | 0 | 0 | pass |
+| S5/O8 | same: next press -> SD = run (ms) | 1 | 1 | pass |
+| S5/O8 | drive on, HVDC still off | 0 | 0 | pass |
+| S5/O8 | stop with drive on, before HVDC: lockout (ms) | 3000 | 3000 | pass |
+| T6/V5 | Pi PWM stale: drive off in the same tick | 0 | 0 | pass |
+| T6/S3 | relay still monopolar 1 ms before SD = shutdown | 1 | 1 | pass |
+| T6/S3 | relay switched 1 ms after SD = shutdown | 0 | 0 | pass |
+| T6/S3 | restart after mode change (ms after the stop) | 3000 | 3000 | pass |
+| T7/S6 | 10 s after reset, footswitch held: SD = run | 0 | 0 | pass |
+| T7/S6 | 10 s after reset, footswitch held: drive | 0 | 0 | pass |
+| T7/S6 | stop reason after reset = boot | 1 | 1 | pass |
+| T7/S6 | release + fresh press -> SD = run (ms) | 1 | 1 | pass |
+| T7/S5 | fresh press 300 ms after reset, held -> start (ms after reset) | 3000 | 3000 | pass |
+| S6 | fault: drive off in the same tick | 0 | 0 | pass |
+| S6 | 10 s after the fault cleared, footswitch held: drive | 0 | 0 | pass |
+| O4 | footswitch press accepted after (ms) | 20 | 20 | pass |
+| O4 | footswitch release accepted after (ms) | 3 | 3 | pass |
+| O4 | 2 ms release glitch ignored (still pressed) | 1 | 1 | pass |
+| O9 | PiTreatEn change accepted after (ms) | 20 | 20 | pass |
+| O9 | 19 ms PiTreatEn glitch ignored | 1 | 1 | pass |
+| O5 | Pi PWM 1 kHz plausible | 1 | 1 | pass |
+| O5 | Pi PWM 50 Hz (lower edge) plausible | 1 | 1 | pass |
+| O5 | Pi PWM 40 Hz implausible | 0 | 0 | pass |
+| O5 | Pi PWM 20 kHz (upper edge) plausible | 1 | 1 | pass |
+| O5 | Pi PWM 50 kHz implausible | 0 | 0 | pass |
+| O5 | period 0 implausible | 0 | 0 | pass |
+
+Rows that differ in the full-ceiling build:
+
+| ID | Check | Got | Expected | Result |
+|---|---|---:|---:|---|
+| V1 | monopolar HV at Pi PWM 100 % | 5000 | 5000 | pass |
+| T4/V4 | ramp 0 -> ceiling (ms) | 500 | 500 | pass |
+| T4/V4 | ramp ceiling -> 0 (ms) | 500 | 500 | pass |
+
+The complete tables print when `tools/host_test.sh` is run.
+
+**What this proves and what not.** It proves the decisions and the tick counts of the sequencer. It says nothing about pins, timers, the real debounce on a bouncing switch, the Pi PWM capture, or anything analog. The code in `src/main.c` that applies the outputs has only been compiled, never run.
+
+### Not done, and why
+
+**Nothing was flashed and nothing was measured on a board.** The J-Link and the logic analyser were not reachable from the development VM. All checks of section 6 are open as hardware checks:
 
 | ID | Open on hardware | Note |
 |---|---|---|
 | T1 | Frequency, 40.0 % duty, 180°, no overlap | **First check to make.** Confirms or refutes the new timer start (Q6) |
-| T2 | Order and times of SD, LH/RH, HVDC, PWM-DAC; first pulses complete | Needs a capture at 100 MHz or more on CH14/CH15 around the start |
+| T2 | Order and times of SD, LH/RH, HVDC, PWM-DAC; first pulses complete | As you asked: 100 MHz or more, several starts, with first LH width, first RH width, LH-to-RH delay and any overlap stated for each |
 | T3 | Drive, PWM-DAC and HVDC off together; SD 100 ms later | SD and HVDC have no LA channel assigned yet; two spare channels are needed |
 | T4 | PWM-DAC duty against time for a full-scale step | |
 | T5 | Lockout: second press inside and outside 3 s | Real footswitch, or LA PWM1 with state read over J-Link |
 | T6 | Pi PWM removed, PiEN dropped, PiTreatEn changed while running | |
 | T7 | Reset with the footswitch held | |
 | T8 | Pi PWM 100 % gives 14 % PWM-DAC duty | |
+| — | P500 low about 45 µs after reset release | Scope, bench side |
+| — | 3 ms release and 20 ms PiTreatEn debounce on the real signals | |
 
-Logic-analyser exports that back a statement will go under `verification/` on this branch, as section 3a asks.
+Logic-analyser exports will go under `verification/` on this branch.
 
 Until T1 and T2 have passed on the logic analyser, firmware from this branch must not be flashed into a main board that is connected to the RF driver.

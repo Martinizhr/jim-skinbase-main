@@ -1,55 +1,59 @@
 /*
- * Phase-shifted PWM test for the custom R7FA6T1AD3CFM board.
+ * Main-board firmware for the custom R7FA6T1AD3CFM board (Skinbase), Rev A
+ * transformer sequence (bench/FIRMWARE_REQUIREMENTS_RevA.md revision 2 and
+ * bench/REPLIES.md on the branch origin/bench).
  *
  *   RH = P400 = GTIOC6A  (logic analyzer CH14)
  *   LH = P401 = GTIOC6B  (logic analyzer CH15)
  *
  * RH and LH carry the SAME duty cycle, with RH delayed by half a period (180 deg
- * out of phase) -- i.e. two interleaved pulses, NOT a complementary pair.
+ * out of phase) -- two interleaved pulses, NOT a complementary pair.
  *
  * Both pins are GTIOC6A/B of the one GPT channel (6), so a single counter drives
  * them. GPT one-shot pulse mode (saw-wave, runs every period) lets each output's
  * rising and falling edge be placed independently:
  *   GTIOCA (RH) pulse = [GTCCRC, GTCCRD],  GTIOCB (LH) pulse = [GTCCRE, GTCCRF].
- * We place LH at [1, 1+D] and RH at [1+T/2, 1+T/2+D] (T/2 = 20 counts = 180 deg).
+ * LH is placed at [4, 4+D] and RH at [4+T/2, 4+T/2+D] (T = 240 counts at
+ * PCLKD 120 MHz = 500 kHz; T/2 = 120 counts = 180 deg).
  *
- * Clocking: GPT counts PCLKD (= 20 MHz). 40-count period -> 500 kHz. Duty D in
- * counts = period * pct / 100 (e.g. 10% = 4 counts).
+ * Duty is capped at 45%: at >= 50% the two same-duty pulses would overlap.
  *
- * Duty is capped at 45%: at >= 50% the two same-duty pulses would overlap, and
- * staying under 45% keeps a margin (and is why no dead time is needed).
+ * WHAT decides when the outputs run is in treat_seq.c (pure logic, tested on the
+ * PC). This file reads the pins, calls the sequencer once per 1 ms tick and
+ * applies its outputs to the pins and timers.
  */
 #include "hal_data.h"
 #include "r_gpt.h"
 #include "r_iic_master.h"
 #include "r_sci_uart.h"
 #include "vector_data.h"
+#include "treat_seq.h"
 #include <stdio.h>
 #include <string.h>
 
 #define PWM_PERIOD_COUNTS    (240U)                    /* 120 MHz / 240 = 500 kHz */
 #define PWM_PHASE_OFFSET     (PWM_PERIOD_COUNTS / 2U)  /* 180 deg = 120 counts   */
-#define PWM_BASE_OFFSET      (1U)                      /* keep edges off count 0 */
-#define PWM_MAX_DUTY_PCT     (45U)                     /* hard duty ceiling      */
-#define PWM_MAX_DUTY_PM      (PWM_MAX_DUTY_PCT * 10U)  /* same, in per-mille (450) */
-#define PWM_STEP_MS          (10U)                     /* time at each duty step */
+#define PWM_BASE_OFFSET      (4U)                      /* first LH edge, counts after period start */
+#define PWM_STEP_MS          (10U)                     /* main-loop pass time    */
 
 /* Duty in per-mille of full scale (0..1000) -> counts, rounded to nearest. At a
  * 240-count period (500 kHz @ 120 MHz) this resolves ~0.42% steps. */
 #define PWM_DUTY_COUNTS_PM(pm) (((PWM_PERIOD_COUNTS * (pm)) + 500U) / 1000U)
 
-#define GPT_LEADING          (GPT_IO_PIN_ONE_SHOT_LEADING_EDGE)
-#define GPT_TRAILING         (GPT_IO_PIN_ONE_SHOT_TRAILING_EDGE)
-
 static gpt_instance_ctrl_t g_pwm_ctrl;
 
 static const gpt_extended_cfg_t g_pwm_ext =
 {
-    /* Both outputs start low and toggle at their compare matches, producing one
-     * pulse per period. gtior_setting left 0 so FSP configures toggle-mode GTIOR
-     * for one-shot pulse mode. */
-    .gtioca            = { .output_enabled = true, .stop_level = GPT_PIN_LEVEL_HIGH },
-    .gtiocb            = { .output_enabled = true, .stop_level = GPT_PIN_LEVEL_HIGH },
+    /* stop_level LOW gives GTIOA/GTIOB = 00011b: output LOW while the counter is
+     * stopped and at count start, toggle at each compare match, retained at the
+     * period end. That is the configuration of UM figure 22.35, and with the
+     * forced buffer transfer in drive_start() the [leading, trailing] window is
+     * the HIGH pulse from the very first period (S2).
+     * (Up to commit 3ad40f1 this was HIGH: the counter was started once at boot
+     * without the forced transfer, which adds one unmatched toggle in the first
+     * period, so HIGH was needed to get positive pulses. Do not mix the two.) */
+    .gtioca            = { .output_enabled = true, .stop_level = GPT_PIN_LEVEL_LOW },
+    .gtiocb            = { .output_enabled = true, .stop_level = GPT_PIN_LEVEL_LOW },
     .start_source      = GPT_SOURCE_NONE,
     .stop_source       = GPT_SOURCE_NONE,
     .clear_source      = GPT_SOURCE_NONE,
@@ -84,13 +88,10 @@ static const timer_cfg_t g_pwm_cfg =
 /* ------------------------------------------------------------------------- *
  * PWM-to-DC output on P500 = GTIOC11A (GPT channel 11), logic analyzer CH0.
  *
- * 1 kHz PWM whose duty ramps 0% -> 100% in 0.1% steps, one step per period, then
- * wraps. Fed to an RC low-pass it produces a rising DC ramp (a PWM DAC). The
- * per-period step is done in the GPT11 cycle-end (overflow) interrupt so it is
- * exactly one jump per wave, independent of the main loop.
- *
- *   PCLKD = 20 MHz -> period 20000 counts = 1 kHz.
- *   0.1% of 20000 = 20 counts per step; 0..20000 = 0..100%.
+ * 1 kHz PWM = the HV-supply control voltage (HV command) after the RC low-pass
+ * on the board; 100 % duty = HV_PSU_FULL_MV. The duty is set once per period in
+ * the GPT11 cycle-end (overflow) interrupt from the sequencer's slew-limited HV
+ * command. That interrupt is also the 1 ms tick for everything else.
  * ------------------------------------------------------------------------- */
 #define DAC_PERIOD_COUNTS    (120000U) /* 120 MHz / 120000 = 1 kHz */
 
@@ -144,19 +145,8 @@ static const timer_cfg_t g_dac_cfg =
  * the "_WHILE_GTIOCA_LOW/HIGH" variants so the (unconnected) GTIOC1A level is
  * irrelevant. Duty is computed continuously, independent of PiEN.
  * ------------------------------------------------------------------------- */
-/* PiPWM duty -> HV-PSU control voltage -> PWM-DAC duty. The PiPWM input range
- * maps linearly to the HV-PSU control voltage 0..(mode max). The PWM-DAC produces
- * that voltage as a duty cycle, where DAC 100% = HV_PSU_FULL_MV (5.0 V). The
- * range is MODE-DEPENDENT (PiTreatEn): Bipolar uses PiPWM 50-85% -> 0-2.5 V (DAC
- * 0-50%); Monopolar uses PiPWM 50-100% -> 0-3.5 V (DAC 0-70%), hard-capped at
- * 3.5 V (the bench upper stress limit). */
-#define PIPWM_MIN_PERMILLE        (500U)   /* PiPWM 50% -> 0 V (both modes) */
-#define HV_PSU_FULL_MV            (5000U)  /* PWM-DAC 100% duty = 5.0 V */
-#define BIPOLAR_PIPWM_MAX_PERMILLE  (850U)  /* Bipolar:  PiPWM 85%  -> ... */
-#define BIPOLAR_HV_MAX_MV           (2500U) /*           ... 2.5 V (DAC 50%) */
-#define MONOPOLAR_PIPWM_MAX_PERMILLE (1000U) /* Monopolar: PiPWM 100% -> ... */
-#define MONOPOLAR_HV_MAX_MV         (3500U) /*           ... 3.5 V (DAC 70%) */
-#define PIPWM_STALE_TICKS    (50U)    /* 50 ms with no edge -> duty treated as 0 */
+/* The Pi PWM -> HV command mapping and its ceilings are in treat_seq.h. */
+#define PIPWM_STALE_TICKS    (50U)    /* 50 ms with no edge -> Pi PWM invalid (V5) */
 
 #define CAP_RISE  ((gpt_source_t) (GPT_SOURCE_GTIOCB_RISING_WHILE_GTIOCA_LOW  \
                                  | GPT_SOURCE_GTIOCB_RISING_WHILE_GTIOCA_HIGH))
@@ -208,6 +198,10 @@ volatile uint32_t g_pipwm_high     = 0U;   /* last high time in counts         *
 volatile uint32_t g_pipwm_permille = 0U;   /* measured duty, 0..1000 (per-mille) */
 static volatile uint32_t g_pipwm_stale = PIPWM_STALE_TICKS; /* ticks since edge */
 
+#define PIPWM_COUNTS_PER_SECOND  (120000000U)   /* GPT1 counts PCLKD / 1 */
+
+volatile uint32_t g_pipwm_bad_periods = 0U;    /* periods outside the frequency window (O5) */
+
 void pipwm_capture_cb(timer_callback_args_t * p_args)
 {
     if (TIMER_EVENT_CAPTURE_B == p_args->event)
@@ -220,7 +214,7 @@ void pipwm_capture_cb(timer_callback_args_t * p_args)
         /* Rising edge: counter holds the full period, then resets. */
         uint32_t period = p_args->capture;
         g_pipwm_period = period;
-        if (period > 0U)
+        if (seq_pipwm_period_ok(period, PIPWM_COUNTS_PER_SECOND))
         {
             uint32_t high = g_pipwm_high;
             if (high > period)
@@ -228,91 +222,66 @@ void pipwm_capture_cb(timer_callback_args_t * p_args)
                 high = period;
             }
             g_pipwm_permille = (uint32_t) (((uint64_t) high * 1000U) / period);
+            g_pipwm_stale    = 0U;
         }
-        g_pipwm_stale = 0U;
+        else
+        {
+            /* O5: a period outside the plausible frequency window neither updates
+             * the duty nor refreshes the stale timer. If it stays that way for
+             * PIPWM_STALE_TICKS the Pi PWM counts as missing (loss of permit). An
+             * implausible input therefore never maps to an HV command. */
+            g_pipwm_bad_periods++;
+        }
+    }
+    else
+    {
+        /* other events unused */
     }
 }
 
-/* Footswitch, Temp_OS, Sounder mirrors + PiEN/PiTreatEn run on this 1 kHz tick. */
+/* Footswitch, Temp_OS and Sounder mirrors run on the 1 kHz tick, then the
+ * sequencer, then its outputs are applied. */
 static void footswitch_tick(void);
 static void temp_os_tick(void);
 static void sounder_tick(void);
-static void pien_tick(void);
-static void treaten_tick(void);
-static void power_chain_tick(void);
-static void pwm_set_duty(uint32_t duty_pm);  /* LH/RH duty in per-mille (0..1000) */
+static bool fault_inputs(void);
+static void outputs_apply(const seq_out_t * o);
 
-/* ------------------------------------------------------------------------- *
- * Calibration curve: LH/RH phase-PWM duty vs HV-PSU control voltage.
- *
- * As the HV-PSU voltage rises the LH/RH duty must drop to keep the RF output
- * stable (avoid skipping). Each treatment mode (PiTreatEn) has its own bench
- * calibration; duty is in per-mille of full scale. Values between points are
- * linearly interpolated, held flat past the table ends.
- * ------------------------------------------------------------------------- */
-typedef struct { uint16_t hv_mv; uint16_t duty_pm; } lhrh_point_t;
+static bsp_io_level_t g_fs_state;   /* debounced footswitch level (== P207); LOW = pressed */
+static debounce_t     g_fs_db;      /* footswitch debouncer: state true = pressed          */
+static debounce_t     g_mode_db;    /* PiTreatEn debouncer: state true = Monopolar asked   */
 
-/* Bipolar (PiTreatEn LOW): 45% -> 30% over 0..2.5 V. */
-static const lhrh_point_t g_lhrh_curve_bipolar[] =
-{
-    {    0U, 450U },   /* <= 0.9 V -> 45.0% */
-    {  900U, 450U },
-    { 1000U, 420U },   /* 1.0 V -> 42.0% */
-    { 1100U, 400U },   /* 1.1 V -> 40.0% */
-    { 1500U, 350U },   /* 1.5 V -> 35.0% */
-    { 2000U, 300U },   /* 2.0 V -> 30.0% */
-    { 2500U, 300U },   /* >= 2.5 V -> 30.0% */
-};
+static seq_t g_seq;                 /* sequencer state; touched only in the tick ISR */
 
-/* Monopolar (PiTreatEn HIGH): 35% -> 22% over 0..3.5 V. */
-static const lhrh_point_t g_lhrh_curve_monopolar[] =
-{
-    {    0U, 350U },   /* <= 1.5 V -> 35.0% */
-    { 1500U, 350U },
-    { 2000U, 300U },   /* 2.0 V -> 30.0% */
-    { 3000U, 300U },   /* 3.0 V -> 30.0% */
-    { 3500U, 220U },   /* >= 3.5 V -> 22.0% (stress limit) */
-};
+/* Debug snapshots, readable over J-Link and printed on the UART (G1/G2). */
+volatile uint8_t  g_pien             = 0U;   /* PiEN level read                       */
+volatile uint8_t  g_treaten_in       = 0U;   /* mode asked by PiTreatEn: 1 = Monopolar */
+volatile uint8_t  g_treaten          = 0U;   /* mode in use = relay position: 1 = Monopolar */
+volatile uint8_t  g_rly              = 0U;   /* RLY pin level (HIGH = Monopolar)      */
+volatile uint8_t  g_fault            = 0U;   /* a fault input is active               */
+volatile uint8_t  g_treatment_permit = 0U;   /* all start conditions met              */
+volatile uint8_t  g_armed            = 0U;   /* footswitch seen released since reset/fault */
+volatile uint8_t  g_seq_state        = SEQ_LOCKOUT;   /* seq_state_t                  */
+volatile uint8_t  g_stop_reason      = SEQ_STOP_BOOT; /* seq_stop_t of the last stop  */
+volatile uint32_t g_lockout_ms       = T_RESTART_LOCKOUT_MS; /* restart lockout left  */
+volatile uint8_t  g_sd               = 1U;   /* P102 level: 1 = shutdown (high), 0 = run */
+volatile uint8_t  g_hvdc             = 0U;   /* P014 level: 1 = on (high)             */
+volatile uint8_t  g_drive_on         = 0U;   /* LH/RH pulses running                  */
+volatile uint32_t g_hv_ceiling_mv    = 0U;   /* HV ceiling of the mode in use (mV)    */
+volatile uint32_t g_hv_target_mv     = 0U;   /* HV command asked for by the Pi (mV)   */
+volatile uint32_t g_hv_mv            = 0U;   /* HV command applied, after the slew limiter (mV) */
+volatile uint32_t g_lhrh_duty_pm     = 0U;   /* LH/RH duty selected (per-mille)       */
 
-/* Linearly interpolate the LH/RH duty (per-mille) for a given HV-PSU mV, using
- * the calibration curve for the active mode (monopolar != 0 -> Monopolar). */
-static uint32_t lhrh_duty_pm(uint32_t hv_mv, uint8_t monopolar)
-{
-    const lhrh_point_t * t = monopolar ? g_lhrh_curve_monopolar : g_lhrh_curve_bipolar;
-    uint32_t n = monopolar ? (sizeof(g_lhrh_curve_monopolar) / sizeof(t[0]))
-                           : (sizeof(g_lhrh_curve_bipolar)  / sizeof(t[0]));
-
-    if (hv_mv <= t[0].hv_mv)      { return t[0].duty_pm; }
-    if (hv_mv >= t[n - 1U].hv_mv) { return t[n - 1U].duty_pm; }
-    for (uint32_t i = 1U; i < n; i++)
-    {
-        if (hv_mv <= t[i].hv_mv)
-        {
-            int32_t v0 = t[i - 1U].hv_mv, v1 = t[i].hv_mv;
-            int32_t d0 = t[i - 1U].duty_pm, d1 = t[i].duty_pm;
-            return (uint32_t) (d0 + ((d1 - d0) * ((int32_t) hv_mv - v0)) / (v1 - v0));
-        }
-    }
-    return t[n - 1U].duty_pm;
-}
-
-/* Debug snapshots of the derived levels (readable over J-Link). g_treaten is the
- * active mode (1 = Monopolar); defined here because the 1 kHz callback below uses
- * it to pick the per-mode mapping. It is updated each tick by treaten_tick(). */
-volatile uint8_t  g_treaten      = 0U;    /* 1 = Monopolar (P111 LOW; Pi-inverted) */
-volatile uint32_t g_hv_mv        = 0U;    /* HV-PSU control voltage (mV)    */
-volatile uint32_t g_lhrh_duty_pm = 450U;  /* applied LH/RH duty (per-mille) */
-
-/* Fires once per 1 kHz period. Derives the HV-PSU voltage from the measured
- * PiPWM duty, sets the PWM-DAC duty (that voltage) and the LH/RH duty (from the
- * calibration curve), then runs the polled mirrors and PiEN / PiTreatEn. */
+/* Fires once per 1 kHz period: samples the inputs, runs the sequencer one step
+ * and applies its outputs. */
 void pwm_dac_overflow_cb(timer_callback_args_t * p_args)
 {
     (void) p_args;
 
-    /* PiPWM staleness: if no rising edge for PIPWM_STALE_TICKS ms, force duty 0
-     * (safe -> DAC off) so a stopped/disconnected PiPWM doesn't hold a level. */
-    if (g_pipwm_stale < PIPWM_STALE_TICKS)
+    /* Pi PWM staleness: no rising edge for PIPWM_STALE_TICKS ms -> invalid. The
+     * sequencer treats that as loss of permit (V5), not just "target 0". */
+    bool pipwm_valid = (g_pipwm_stale < PIPWM_STALE_TICKS);
+    if (pipwm_valid)
     {
         g_pipwm_stale++;
     }
@@ -321,47 +290,58 @@ void pwm_dac_overflow_cb(timer_callback_args_t * p_args)
         g_pipwm_permille = 0U;
     }
 
-    /* PiPWM -> HV-PSU control voltage, using the active mode's input range and
-     * max (Bipolar 50-85% -> 0-2.5 V; Monopolar 50-100% -> 0-3.5 V). g_treaten is
-     * 1 in Monopolar (P111 LOW); it lags one tick, which is harmless. */
-    uint32_t pm_max = g_treaten ? MONOPOLAR_PIPWM_MAX_PERMILLE : BIPOLAR_PIPWM_MAX_PERMILLE;
-    uint32_t hv_max = g_treaten ? MONOPOLAR_HV_MAX_MV          : BIPOLAR_HV_MAX_MV;
-    uint32_t pm = g_pipwm_permille;
-    if (pm < PIPWM_MIN_PERMILLE) { pm = PIPWM_MIN_PERMILLE; }
-    if (pm > pm_max)             { pm = pm_max; }
-    uint32_t hv_mv = ((pm - PIPWM_MIN_PERMILLE) * hv_max)
-                     / (pm_max - PIPWM_MIN_PERMILLE);
-    g_hv_mv = hv_mv;
-
-    /* PWM-DAC duty = that voltage as a fraction of full scale (DAC 100% = 5 V). */
-    g_dac_duty = (uint32_t) (((uint64_t) hv_mv * DAC_PERIOD_COUNTS) / HV_PSU_FULL_MV);
-    R_GPT_DutyCycleSet(&g_dac_ctrl, g_dac_duty, GPT_IO_PIN_GTIOCA);
-
-    /* LH/RH duty from this mode's stability calibration curve for this HV voltage. */
-    g_lhrh_duty_pm = lhrh_duty_pm(hv_mv, g_treaten);
-    pwm_set_duty(g_lhrh_duty_pm);
-
     footswitch_tick();
     temp_os_tick();
     sounder_tick();
-    pien_tick();
-    treaten_tick();
-    power_chain_tick();   /* permit (PiEN + footswitch) -> SD/HVDC/signal sequence */
+
+    bsp_io_level_t pien;
+    bsp_io_level_t treat;
+    R_IOPORT_PinRead(&g_ioport_ctrl, PI_EN, &pien);
+    R_IOPORT_PinRead(&g_ioport_ctrl, PI_TREAT_EN, &treat);
+
+    /* O9: PiTreatEn is debounced (20 ms both ways) so that a glitch on the line
+     * cannot cause a stop with lockout. Pi-inverted: P111 LOW = Monopolar. */
+    bool mode_mono = debounce_step(&g_mode_db, BSP_IO_LEVEL_LOW == treat, MODE_DEBOUNCE_MS, MODE_DEBOUNCE_MS);
+
+    seq_in_t in =
+    {
+        .pien           = (BSP_IO_LEVEL_HIGH == pien),
+        .fs_pressed     = (BSP_IO_LEVEL_LOW == g_fs_state),
+        .pipwm_valid    = pipwm_valid,
+        .pipwm_permille = g_pipwm_permille,
+        .mode_mono      = mode_mono,
+        .fault          = fault_inputs(),
+    };
+
+    const seq_out_t * o = seq_tick(&g_seq, &in);
+    outputs_apply(o);
+
+    g_pien             = (uint8_t) pien;
+    g_treaten_in       = in.mode_mono ? 1U : 0U;
+    g_treaten          = o->mode_mono ? 1U : 0U;
+    g_fault            = in.fault ? 1U : 0U;
+    g_treatment_permit = o->permit ? 1U : 0U;
+    g_armed            = o->armed ? 1U : 0U;
+    g_seq_state        = (uint8_t) o->state;
+    g_stop_reason      = (uint8_t) o->last_stop;
+    g_lockout_ms       = o->lockout_ms;
+    g_hv_ceiling_mv    = o->hv_ceiling_mv;
+    g_hv_target_mv     = o->hv_target_mv;
+    g_hv_mv            = o->hv_applied_mv;
+    g_lhrh_duty_pm     = o->lhrh_duty_pm;
 }
 
 /* ------------------------------------------------------------------------- *
  * Footswitch -> Pi forwarding with debounce: P410 (low = depressed) -> P207.
  *
- * Polled and debounced inside the 1 kHz PWM-DAC ISR, so no separate timer or
- * external interrupt is needed. A change is forwarded to Pi_Footswitch only
- * after the input holds the new level for FS_DEBOUNCE_TICKS consecutive 1 ms
- * samples, which rejects mechanical switch bounce. Straight-mirror polarity:
- * pressed (P410 low) -> P207 low.
+ * Polled and debounced inside the 1 kHz tick, so no separate timer or external
+ * interrupt is needed. The debounce is asymmetric (bench reply O4): a PRESS is
+ * accepted after FS_PRESS_DEBOUNCE_MS (20 ms, rejects contact bounce), a RELEASE
+ * already after FS_RELEASE_DEBOUNCE_MS (3 ms, against single-sample noise only),
+ * because the release is what stops treatment. The same debounced state feeds
+ * the sequencer and the Pi_Footswitch mirror (straight polarity: pressed ->
+ * P207 low), so the Pi now also sees a release 17 ms earlier than before.
  * ------------------------------------------------------------------------- */
-#define FS_DEBOUNCE_TICKS  (20U)    /* 20 * 1 ms = 20 ms stable before accepting */
-
-static bsp_io_level_t g_fs_state;   /* current debounced level (== P207) */
-static uint8_t        g_fs_count;   /* consecutive samples at the new level */
 
 /* Establish the initial debounced state from the live pin. Call before the
  * 1 kHz ISR starts running. */
@@ -369,22 +349,21 @@ static void footswitch_init(void)
 {
     R_IOPORT_PinRead(&g_ioport_ctrl, FOOTSWITCH, &g_fs_state);
     R_IOPORT_PinWrite(&g_ioport_ctrl, PI_FOOTSWITCH, g_fs_state);
-    g_fs_count = 0U;
+    debounce_init(&g_fs_db, BSP_IO_LEVEL_LOW == g_fs_state);
 }
 
 static void footswitch_tick(void)
 {
     bsp_io_level_t raw;
     R_IOPORT_PinRead(&g_ioport_ctrl, FOOTSWITCH, &raw);
-    if (raw == g_fs_state)
+
+    bool           pressed = debounce_step(&g_fs_db, BSP_IO_LEVEL_LOW == raw,
+                                           FS_PRESS_DEBOUNCE_MS, FS_RELEASE_DEBOUNCE_MS);
+    bsp_io_level_t level   = pressed ? BSP_IO_LEVEL_LOW : BSP_IO_LEVEL_HIGH;
+    if (level != g_fs_state)
     {
-        g_fs_count = 0U;                 /* steady; nothing pending */
-    }
-    else if (++g_fs_count >= FS_DEBOUNCE_TICKS)
-    {
-        g_fs_state = raw;                /* new level held long enough -> accept */
-        g_fs_count = 0U;
-        R_IOPORT_PinWrite(&g_ioport_ctrl, PI_FOOTSWITCH, raw);
+        g_fs_state = level;
+        R_IOPORT_PinWrite(&g_ioport_ctrl, PI_FOOTSWITCH, level);
     }
 }
 
@@ -611,13 +590,14 @@ static void sounder_tick(void)
 }
 
 /* ------------------------------------------------------------------------- *
- * Signal output enable: re-muxes the three treatment pins between their GPT
- * peripheral function and a plain GPIO output driven LOW. The GPT counters keep
- * running in both states (only the pin mux changes), so the GPT11 1 kHz heartbeat
- * ISR -- and every mirror that rides it -- never stops. signals_set_enabled() is
- * driven only by the power-chain sequencer (power_chain_tick), which gates on the
- * treatment permit = PiEN high AND footswitch pressed. pien_tick just samples
- * PiEN; footswitch/Temp_OS/Sounder mirrors and RLY are independent of the gating.
+ * Applying the sequencer outputs to the hardware.
+ *
+ * Everything in this section runs only in the 1 kHz tick ISR (and nothing else
+ * touches these pins or GPT6 after boot), so no two contexts write the pin
+ * function registers at once.
+ *
+ * P400/P401/P500 are switched between their GPT function and a plain output
+ * driven LOW. They boot as plain LOW (pin_data.c).
  * ------------------------------------------------------------------------- */
 #define SIG_CFG_GPT_AB  ((uint32_t) IOPORT_CFG_DRIVE_MID | (uint32_t) IOPORT_CFG_PERIPHERAL_PIN \
                          | (uint32_t) IOPORT_PERIPHERAL_GPT1)
@@ -626,150 +606,163 @@ static void sounder_tick(void)
                          | (uint32_t) IOPORT_CFG_PORT_OUTPUT_LOW)
 #define SIG_CFG_LOW_DAC ((uint32_t) IOPORT_CFG_PORT_DIRECTION_OUTPUT | (uint32_t) IOPORT_CFG_PORT_OUTPUT_LOW)
 
-volatile uint8_t g_pien            = 0U;  /* last PiEN level read          */
-volatile uint8_t g_signals_enabled = 0U;  /* 1 = LH/RH/DAC driving, 0 = low */
-static bsp_io_level_t g_pien_state = BSP_IO_LEVEL_LOW;
+/* GPT6 compare registers by index in R_GPT0_Type::GTCCR[] (same order as r_gpt.c). */
+#define GTCCR_C  (2U)   /* RH leading edge buffer  */
+#define GTCCR_E  (3U)   /* LH leading edge buffer  */
+#define GTCCR_D  (4U)   /* RH trailing edge buffer */
+#define GTCCR_F  (5U)   /* LH trailing edge buffer */
 
-static void signals_set_enabled(bool en)
+/* A duty change while running is written only while the counter is in the first
+ * half of the period, so both trailing-edge buffers are taken over at the same
+ * period end (S2). */
+#define PWM_SYNC_WINDOW_COUNTS  (PWM_PERIOD_COUNTS / 2U)
+#define PWM_SYNC_WAIT_LIMIT     (2000U)   /* loop bound; one period is ~240 CPU cycles */
+
+static bool     g_hw_drive_on = false;
+static bool     g_hw_dac_on   = false;
+static uint32_t g_hw_duty_pm  = 0U;
+
+/* Trailing-edge compare values for a duty. The pin moves one count after the
+ * compare match (buffer operation), hence the -1. */
+static uint32_t lh_trailing(uint32_t duty_pm)
 {
-    if (en)
+    if (duty_pm > LHRH_MAX_DUTY_PM)
     {
-        R_IOPORT_PinCfg(&g_ioport_ctrl, BSP_IO_PORT_04_PIN_00, SIG_CFG_GPT_AB);  /* P400 RH */
-        R_IOPORT_PinCfg(&g_ioport_ctrl, BSP_IO_PORT_04_PIN_01, SIG_CFG_GPT_AB);  /* P401 LH */
-        R_IOPORT_PinCfg(&g_ioport_ctrl, BSP_IO_PORT_05_PIN_00, SIG_CFG_GPT_DAC); /* P500 DAC */
+        duty_pm = LHRH_MAX_DUTY_PM;       /* D3: the two pulses must never overlap */
+    }
+    return PWM_BASE_OFFSET + PWM_DUTY_COUNTS_PM(duty_pm) - 1U;
+}
+
+/* S2 start: counter stopped and at 0, all four edges loaded and forced into the
+ * working registers (UM figure 22.36), pins connected while the timer output is
+ * still LOW, then the counter is started. The first LH pulse begins
+ * PWM_BASE_OFFSET counts later and is complete; RH follows half a period on. */
+static void drive_start(uint32_t duty_pm)
+{
+    R_GPT0_Type * r     = g_pwm_ctrl.p_reg;
+    uint32_t      lead  = PWM_BASE_OFFSET - 1U;
+    uint32_t      trail = lh_trailing(duty_pm);
+
+    R_GPT_Stop(&g_pwm_ctrl);
+    R_GPT_Reset(&g_pwm_ctrl);                              /* GTCNT = 0 */
+
+    r->GTCCR[GTCCR_E] = lead;                              /* LH [lead, trail]            */
+    r->GTCCR[GTCCR_F] = trail;
+    r->GTCCR[GTCCR_C] = lead  + PWM_PHASE_OFFSET;          /* RH the same, 180 deg later  */
+    r->GTCCR[GTCCR_D] = trail + PWM_PHASE_OFFSET;
+    r->GTBER |= R_GPT0_GTBER_CCRSWT_Msk;                   /* forced buffer transfer      */
+
+    R_IOPORT_PinCfg(&g_ioport_ctrl, BSP_IO_PORT_04_PIN_01, SIG_CFG_GPT_AB);  /* P401 LH */
+    R_IOPORT_PinCfg(&g_ioport_ctrl, BSP_IO_PORT_04_PIN_00, SIG_CFG_GPT_AB);  /* P400 RH */
+
+    R_GPT_Start(&g_pwm_ctrl);
+
+    g_hw_duty_pm  = duty_pm;
+    g_hw_drive_on = true;
+}
+
+/* S4 stop: pins to plain LOW first (immediate), then the counter is stopped. */
+static void drive_stop(void)
+{
+    R_IOPORT_PinCfg(&g_ioport_ctrl, BSP_IO_PORT_04_PIN_00, SIG_CFG_LOW_AB);
+    R_IOPORT_PinCfg(&g_ioport_ctrl, BSP_IO_PORT_04_PIN_01, SIG_CFG_LOW_AB);
+    R_GPT_Stop(&g_pwm_ctrl);
+    g_hw_drive_on = false;
+}
+
+/* S2 duty change while running (bipolar only; the monopolar duty is constant). */
+static void drive_set_duty(uint32_t duty_pm)
+{
+    R_GPT0_Type * r     = g_pwm_ctrl.p_reg;
+    uint32_t      trail = lh_trailing(duty_pm);
+
+    for (uint32_t guard = 0U; (r->GTCNT >= PWM_SYNC_WINDOW_COUNTS) && (guard < PWM_SYNC_WAIT_LIMIT); guard++)
+    {
+        /* wait for the start of a period */
+    }
+    r->GTCCR[GTCCR_F] = trail;
+    r->GTCCR[GTCCR_D] = trail + PWM_PHASE_OFFSET;
+
+    g_hw_duty_pm = duty_pm;
+}
+
+/* ------------------------------------------------------------------------- *
+ * Fault inputs (S6, S8).
+ *
+ * S8: OV_LATCH_PIN is reserved for a future hardware over-voltage latch on the
+ * RF board. P105 (LQFP-64 pin 43) is proposed because it is free and carries
+ * IRQ0 and GTETRGA, so the latch could later also shut LH/RH off in hardware
+ * through the POEG. The active level is not defined yet. With OV_LATCH_ENABLE 0
+ * the pin is neither configured nor read (it stays a high-impedance input, its
+ * reset state) and no fault is ever reported. To enable: confirm the pin and the
+ * level with the hardware, add the pin as an input in pin_data.c, set the switch
+ * to 1.
+ * ------------------------------------------------------------------------- */
+#define OV_LATCH_PIN           (BSP_IO_PORT_01_PIN_05)   /* P105 -- proposal, not wired */
+#define OV_LATCH_ACTIVE_LEVEL  (BSP_IO_LEVEL_HIGH)       /* to be defined              */
+#define OV_LATCH_ENABLE        (0)
+
+static bool fault_inputs(void)
+{
+#if OV_LATCH_ENABLE
+    bsp_io_level_t ov;
+    R_IOPORT_PinRead(&g_ioport_ctrl, OV_LATCH_PIN, &ov);
+    return (OV_LATCH_ACTIVE_LEVEL == ov);
+#else
+    return false;
+#endif
+}
+
+/* Apply one tick's outputs. Everything that switches off is done first, so a
+ * stop (S4) takes the drive, the HV command and HVDC down within microseconds
+ * of each other; then the levels; then whatever switches on. */
+static void outputs_apply(const seq_out_t * o)
+{
+    if ((!o->drive_on) && g_hw_drive_on)
+    {
+        drive_stop();
+    }
+    if ((!o->hvdc_on) && g_hw_dac_on)
+    {
+        R_IOPORT_PinCfg(&g_ioport_ctrl, BSP_IO_PORT_05_PIN_00, SIG_CFG_LOW_DAC);   /* P500 low */
+        g_hw_dac_on = false;
+    }
+
+    /* PWM-DAC duty = the applied HV command as a fraction of full scale. */
+    g_dac_duty = (uint32_t) (((uint64_t) o->hv_applied_mv * DAC_PERIOD_COUNTS) / HV_PSU_FULL_MV);
+    R_GPT_DutyCycleSet(&g_dac_ctrl, g_dac_duty, GPT_IO_PIN_GTIOCA);
+
+    /* HVDC (P014): HIGH = on.  SD (P102): LOW = run, HIGH = shutdown. */
+    R_IOPORT_PinWrite(&g_ioport_ctrl, HVDC, o->hvdc_on ? BSP_IO_LEVEL_HIGH : BSP_IO_LEVEL_LOW);
+    R_IOPORT_PinWrite(&g_ioport_ctrl, SD,   o->sd_run  ? BSP_IO_LEVEL_LOW  : BSP_IO_LEVEL_HIGH);
+    g_hvdc = o->hvdc_on ? 1U : 0U;
+    g_sd   = o->sd_run  ? 0U : 1U;
+
+    /* RLY (P408): HIGH = Monopolar, LOW = Bipolar (the electrical inverse of
+     * PiTreatEn). The sequencer changes mode_mono only with everything off (S3). */
+    R_IOPORT_PinWrite(&g_ioport_ctrl, RLY, o->mode_mono ? BSP_IO_LEVEL_HIGH : BSP_IO_LEVEL_LOW);
+    g_rly = o->mode_mono ? 1U : 0U;
+
+    if (o->drive_on && (!g_hw_drive_on))
+    {
+        drive_start(o->lhrh_duty_pm);
+    }
+    else if (o->drive_on && (o->lhrh_duty_pm != g_hw_duty_pm))
+    {
+        drive_set_duty(o->lhrh_duty_pm);
     }
     else
     {
-        R_IOPORT_PinCfg(&g_ioport_ctrl, BSP_IO_PORT_04_PIN_00, SIG_CFG_LOW_AB);
-        R_IOPORT_PinCfg(&g_ioport_ctrl, BSP_IO_PORT_04_PIN_01, SIG_CFG_LOW_AB);
-        R_IOPORT_PinCfg(&g_ioport_ctrl, BSP_IO_PORT_05_PIN_00, SIG_CFG_LOW_DAC);
+        /* drive unchanged */
     }
-    g_signals_enabled = en ? 1U : 0U;
-}
-
-static void pien_tick(void)
-{
-    bsp_io_level_t lvl;
-    R_IOPORT_PinRead(&g_ioport_ctrl, PI_EN, &lvl);
-    g_pien       = (uint8_t) lvl;
-    g_pien_state = lvl;   /* the power-chain sequencer consumes this + the footswitch */
-}
-
-/* ------------------------------------------------------------------------- *
- * PiTreatEn (P111) -> treatment mode + RLY (P408).
- * POLARITY (the Pi drives P111 inverted from the first spec, matching its UI):
- *   **P111 HIGH = Bipolar, P111 LOW = Monopolar.**
- * RLY is the electrical INVERSE of P111 (hardware requirement, per the Pi side):
- *   Bipolar (P111 high) -> RLY LOW;  Monopolar (P111 low) -> RLY HIGH.
- * Straight (no debounce) on the 1 kHz tick. Always active (not gated by PiEN).
- * ------------------------------------------------------------------------- */
-/* g_treaten is defined earlier (the 1 kHz callback needs it); just g_rly here. */
-volatile uint8_t g_rly     = 0U;   /* last RLY output (inverse) */
-
-static void treaten_tick(void)
-{
-    bsp_io_level_t t;
-    R_IOPORT_PinRead(&g_ioport_ctrl, PI_TREAT_EN, &t);
-    bsp_io_level_t r = (BSP_IO_LEVEL_HIGH == t) ? BSP_IO_LEVEL_LOW : BSP_IO_LEVEL_HIGH;
-    R_IOPORT_PinWrite(&g_ioport_ctrl, RLY, r);             /* RLY = inverse(P111) */
-    g_treaten = (BSP_IO_LEVEL_LOW == t) ? 1U : 0U;         /* 1 = Monopolar (P111 LOW) */
-    g_rly     = (uint8_t) r;
-}
-
-/* ------------------------------------------------------------------------- *
- * Treatment permit + SD/HVDC power-chain sequencer (safety interlock).
- *
- * Treatment (LH/RH + PWM-DAC) is permitted ONLY when PiEN is HIGH AND the
- * footswitch is pressed (debounced g_fs_state LOW) -- PiEN alone is not enough.
- * A permit brings the power chain up in sequence, then enables the outputs:
- *     SD=run -> 100 ms -> HVDC=on -> 100 ms -> signals_set_enabled(true).
- * Dropping the permit (footswitch release or PiEN low) tears it down: signals off
- * immediately, then HVDC=off after 100 ms, then SD=shutdown after 100 ms. A permit
- * lost mid power-up aborts into the same power-down path. Runs on the 1 kHz tick
- * (1 ms/count) so the settles are precise and non-blocking. Safe boot = OFF
- * (SD shutdown, HVDC off, signals GPIO-low).
- *   SD (P102):   LOW = run,  HIGH = shutdown (safe)
- *   HVDC (P014): HIGH = on,  LOW  = off (safe)
- * ------------------------------------------------------------------------- */
-#define PS_SETTLE_TICKS  (100U)   /* 100 * 1 ms = 100 ms between sequence steps */
-
-enum { PS_OFF = 0, PS_UP_SD, PS_UP_HVDC, PS_ON, PS_DOWN_HVDC, PS_DOWN_SD };
-
-volatile uint8_t g_treatment_permit = 0U; /* PiEN high AND footswitch pressed   */
-volatile uint8_t g_ps_state         = PS_OFF;
-volatile uint8_t g_sd               = 1U; /* P102 level: 1=shutdown(high) 0=run(low) */
-volatile uint8_t g_hvdc             = 0U; /* P014 level: 1=on(high) 0=off(low)  */
-static   uint16_t g_ps_timer        = 0U;
-
-static void sd_set(uint8_t run)   /* run != 0 -> P102 LOW (run) */
-{
-    R_IOPORT_PinWrite(&g_ioport_ctrl, SD, run ? BSP_IO_LEVEL_LOW : BSP_IO_LEVEL_HIGH);
-    g_sd = run ? 0U : 1U;
-}
-
-static void hvdc_set(uint8_t on)  /* on != 0 -> P014 HIGH (on) */
-{
-    R_IOPORT_PinWrite(&g_ioport_ctrl, HVDC, on ? BSP_IO_LEVEL_HIGH : BSP_IO_LEVEL_LOW);
-    g_hvdc = on ? 1U : 0U;
-}
-
-static void power_chain_tick(void)
-{
-    uint8_t permit = ((BSP_IO_LEVEL_HIGH == g_pien_state) &&
-                      (BSP_IO_LEVEL_LOW  == g_fs_state)) ? 1U : 0U;
-    g_treatment_permit = permit;
-
-    switch (g_ps_state)
+    if (o->hvdc_on && (!g_hw_dac_on))
     {
-        case PS_OFF:
-            if (permit) { sd_set(1U); g_ps_timer = PS_SETTLE_TICKS; g_ps_state = PS_UP_SD; }
-            break;
-
-        case PS_UP_SD:
-            if (!permit) { g_ps_timer = PS_SETTLE_TICKS; g_ps_state = PS_DOWN_HVDC; }
-            else if (--g_ps_timer == 0U) { hvdc_set(1U); g_ps_timer = PS_SETTLE_TICKS; g_ps_state = PS_UP_HVDC; }
-            break;
-
-        case PS_UP_HVDC:
-            if (!permit) { g_ps_timer = PS_SETTLE_TICKS; g_ps_state = PS_DOWN_HVDC; }
-            else if (--g_ps_timer == 0U) { signals_set_enabled(true); g_ps_state = PS_ON; }
-            break;
-
-        case PS_ON:
-            if (!permit) { signals_set_enabled(false); g_ps_timer = PS_SETTLE_TICKS; g_ps_state = PS_DOWN_HVDC; }
-            break;
-
-        case PS_DOWN_HVDC:   /* signals already off */
-            if (--g_ps_timer == 0U) { hvdc_set(0U); g_ps_timer = PS_SETTLE_TICKS; g_ps_state = PS_DOWN_SD; }
-            break;
-
-        case PS_DOWN_SD:
-            if (--g_ps_timer == 0U) { sd_set(0U); g_ps_state = PS_OFF; }
-            break;
-
-        default:
-            g_ps_state = PS_OFF;
-            break;
+        /* The duty written above is still 0 in this tick: the ramp starts next tick. */
+        R_IOPORT_PinCfg(&g_ioport_ctrl, BSP_IO_PORT_05_PIN_00, SIG_CFG_GPT_DAC);   /* P500 = GTIOC11A */
+        g_hw_dac_on = true;
     }
-}
 
-/* Set both outputs to the same duty (per-mille of full scale); LH at phase 0,
- * RH at phase 180 deg. Capped at PWM_MAX_DUTY_PM so the two pulses never overlap. */
-static void pwm_set_duty(uint32_t duty_pm)
-{
-    if (duty_pm > PWM_MAX_DUTY_PM)
-    {
-        duty_pm = PWM_MAX_DUTY_PM;
-    }
-    uint32_t d = PWM_DUTY_COUNTS_PM(duty_pm);
-
-    /* LH (GTIOC6B): pulse [BASE, BASE + d]. */
-    R_GPT_DutyCycleSet(&g_pwm_ctrl, PWM_BASE_OFFSET,     GPT_IO_PIN_GTIOCB | GPT_LEADING);
-    R_GPT_DutyCycleSet(&g_pwm_ctrl, PWM_BASE_OFFSET + d, GPT_IO_PIN_GTIOCB | GPT_TRAILING);
-
-    /* RH (GTIOC6A): same width, shifted half a period. */
-    R_GPT_DutyCycleSet(&g_pwm_ctrl, PWM_BASE_OFFSET + PWM_PHASE_OFFSET,     GPT_IO_PIN_GTIOCA | GPT_LEADING);
-    R_GPT_DutyCycleSet(&g_pwm_ctrl, PWM_BASE_OFFSET + PWM_PHASE_OFFSET + d, GPT_IO_PIN_GTIOCA | GPT_TRAILING);
+    g_drive_on = g_hw_drive_on ? 1U : 0U;
 }
 
 /* ------------------------------------------------------------------------- *
@@ -843,10 +836,10 @@ static void uart_write(const char * s, uint32_t len)
     }
 }
 
-/* Build and send one status line mirroring the J-Link debug globals. */
+/* Build and send one status line mirroring the J-Link debug globals (G1). */
 static void uart_status_line(void)
 {
-    char buf[224];
+    static char buf[352];   /* static: the main stack is only 1 KB */
     uint32_t pp = g_pipwm_permille;       /* 0..1000 = 0..100.0% */
     uint32_t dp = g_dac_duty / 120U;      /* DAC duty per-mille (120000 cnt = 1000) */
     uint32_t lp = g_lhrh_duty_pm;         /* LH/RH per-mille */
@@ -855,15 +848,17 @@ static void uart_status_line(void)
     int      tf = t10 % 10; if (tf < 0) { tf = -tf; }
 
     int n = snprintf(buf, sizeof(buf),
-        "PiEN=%u FS=%u PERMIT=%u PS=%u SD=%u HVDC=%u sig=%u mode=%s | "
-        "PiPWM=%lu.%lu%% HV=%lumV DAC=%lu.%lu%% LH/RH=%lu.%lu%% RLY=%u | T=%d.%dC SND=%u OS=%u\r\n",
+        "PiEN=%u FS=%u PERMIT=%u ARM=%u SEQ=%s STOP=%s LOCK=%lums SD=%u HVDC=%u drv=%u mode=%s | "
+        "PiPWM=%lu.%lu%% CEIL=%lumV HVt=%lumV HV=%lumV DAC=%lu.%lu%% LH/RH=%lu.%lu%% RLY=%u | "
+        "T=%d.%dC SND=%u OS=%u\r\n",
         (unsigned) g_pien, (unsigned) g_fs_state,
-        (unsigned) g_treatment_permit, (unsigned) g_ps_state,
-        (unsigned) g_sd, (unsigned) g_hvdc,
-        (unsigned) g_signals_enabled,
+        (unsigned) g_treatment_permit, (unsigned) g_armed,
+        seq_state_name((seq_state_t) g_seq_state), seq_stop_name((seq_stop_t) g_stop_reason),
+        (unsigned long) g_lockout_ms,
+        (unsigned) g_sd, (unsigned) g_hvdc, (unsigned) g_drive_on,
         g_treaten ? "MONO" : "BIPO",
         (unsigned long) (pp / 10U), (unsigned long) (pp % 10U),
-        (unsigned long) g_hv_mv,
+        (unsigned long) g_hv_ceiling_mv, (unsigned long) g_hv_target_mv, (unsigned long) g_hv_mv,
         (unsigned long) (dp / 10U), (unsigned long) (dp % 10U),
         (unsigned long) (lp / 10U), (unsigned long) (lp % 10U),
         (unsigned) g_rly,
@@ -876,14 +871,66 @@ static void uart_status_line(void)
     }
 }
 
+/* Boot banner: which HV ceiling this build has (V3) and the sequence constants. */
+static void uart_boot_banner(void)
+{
+    static char buf[256];   /* static: the main stack is only 1 KB */
+    int n = snprintf(buf, sizeof(buf),
+        "\r\nRA6T1 debug console (SCI2 @ 115200) up\r\n"
+        "Rev A sequence: monopolar HV ceiling %lumV (%s), bipolar %lumV, "
+        "mono duty %u.%u%%, slew %ums full scale, drive-before-HV %ums, lockout %ums\r\n",
+        (unsigned long) MONOPOLAR_HV_ACTIVE_MAX_MV,
+        HV_MONO_FULL_CEILING ? "FULL" : "BRING-UP",
+        (unsigned long) BIPOLAR_HV_MAX_MV,
+        (unsigned) (MONO_LHRH_DUTY_PM / 10U), (unsigned) (MONO_LHRH_DUTY_PM % 10U),
+        (unsigned) HV_SLEW_FULL_SCALE_MS, (unsigned) T_DRIVE_BEFORE_HV_MS,
+        (unsigned) T_RESTART_LOCKOUT_MS);
+
+    if (n > 0)
+    {
+        uart_write(buf, (uint32_t) ((n < (int) sizeof(buf)) ? n : (int) sizeof(buf) - 1));
+    }
+}
+
+/* ------------------------------------------------------------------------- *
+ * Earliest possible safe levels (S7, bench reply "what the pins do in reset").
+ *
+ * The FSP start-up calls this hook three times. The first call
+ * (BSP_WARM_START_RESET) comes a few instructions after the reset vector, before
+ * the clocks and before the C runtime are set up -- milliseconds earlier than
+ * main(). There we drive the treatment pins to their safe levels with plain port
+ * register writes (no pin-function unlock needed, no variables used):
+ *     P500 PWM-DAC low (HV command 0), P014 HVDC low, P102 SD high (shutdown),
+ *     P400/P401 RH/LH low.
+ * R_IOPORT_Open() in main() later applies the same levels from the pin table.
+ * While the reset line itself is held (or the MCU is blank or being flashed)
+ * no code runs and the pins float: only resistors on the board decide then.
+ * ------------------------------------------------------------------------- */
+void R_BSP_WarmStart(bsp_warm_start_event_t event)
+{
+    if (BSP_WARM_START_RESET == event)
+    {
+        /* PCNTR1 (32-bit): bits 15..0 = direction (1 = output), bits 31..16 =
+         * output level. The 32-bit register is used on purpose: its layout is
+         * the same in the manual and in the device header, while the 16-bit
+         * PODR/PDR names are described inconsistently. Everything else in these
+         * registers is 0 after reset, so whole-register writes are correct here. */
+        R_PORT5->PCNTR1 = (1UL << 0);                         /* P500 PWM-DAC: output, low */
+        R_PORT0->PCNTR1 = (1UL << 14);                        /* P014 HVDC:    output, low */
+        R_PORT4->PCNTR1 = (1UL << 0) | (1UL << 1);            /* P400/P401:    output, low */
+        R_PORT1->PCNTR1 = (1UL << (16 + 2)) | (1UL << 2);     /* P102 SD:      output, HIGH */
+    }
+}
+
 int main(void)
 {
-    /* Apply pin muxing (P400/P401 -> GTIOC6, P106 -> output). */
+    /* Apply the pin table. From here SD = shutdown, HVDC = off and LH/RH/PWM-DAC
+     * are plain outputs driven LOW (S7). Before this line the pins float. */
     R_IOPORT_Open(&g_ioport_ctrl, &g_bsp_pin_cfg);
 
+    /* LH/RH timer: configured, NOT started. drive_start() starts it for each
+     * treatment and drive_stop() stops it again. */
     R_GPT_Open(&g_pwm_ctrl, &g_pwm_cfg);
-    pwm_set_duty(PWM_MAX_DUTY_PM);  /* safe 45% (curve at 0 V) before the ISR runs */
-    R_GPT_Start(&g_pwm_ctrl);
 
     /* Footswitch debounce baseline must be set before the 1 kHz ISR starts. */
     footswitch_init();
@@ -907,19 +954,17 @@ int main(void)
     R_GPT_Enable(&g_cap_ctrl);
     R_GPT_Start(&g_cap_ctrl);
 
-    /* PiEN baseline. The power-chain sequencer (power_chain_tick, in the 1 kHz ISR)
-     * owns gating from here: treatment stays OFF (safe boot -- SD shutdown, HVDC
-     * off, signals GPIO-low) until PiEN is high AND the footswitch is pressed. */
+    /* Sequencer reset state: everything off, restart lockout running, fresh
+     * footswitch press required (S5/S6). The relay starts where PiTreatEn points. */
     {
-        bsp_io_level_t pien;
-        R_IOPORT_PinRead(&g_ioport_ctrl, PI_EN, &pien);
-        g_pien_state = pien;
-        g_pien       = (uint8_t) pien;
+        bsp_io_level_t treat;
+        R_IOPORT_PinRead(&g_ioport_ctrl, PI_TREAT_EN, &treat);
+        debounce_init(&g_mode_db, BSP_IO_LEVEL_LOW == treat);
+        seq_init(&g_seq, BSP_IO_LEVEL_LOW == treat);
     }
 
-    /* PWM-DAC (GPT11). Its 1 kHz overflow ISR sets the DAC duty from the measured
-     * PiPWM duty, runs the footswitch/Temp_OS/Sounder mirrors, and handles PiEN
-     * (signal gating) and PiTreatEn -> RLY. */
+    /* PWM-DAC (GPT11). Its 1 kHz overflow ISR is the tick: mirrors, sequencer,
+     * outputs. */
     R_GPT_Open(&g_dac_ctrl, &g_dac_cfg);
     R_GPT_Start(&g_dac_ctrl);
 
@@ -930,10 +975,9 @@ int main(void)
      * rate receiver (FTDI) mis-samples as garbage. */
     R_SCI_UART_BaudCalculate(UART_BAUD, false, 5000U, &g_uart_baud);
     R_SCI_UART_Open(&g_uart_ctrl, &g_uart_cfg);
-    uart_write("\r\nRA6T1 debug console (SCI2 @ 115200) up\r\n", 41U);
+    uart_boot_banner();
 
-    /* The 1 kHz ISR now drives the LH/RH and PWM-DAC duty from PiPWM + the
-     * calibration curve. The main loop blinks the FAULT_LED heartbeat, reads the
+    /* The 1 kHz ISR owns the treatment outputs. The main loop blinks the FAULT_LED heartbeat, reads the
      * LM75 temperature ~every 500 ms, and emits a UART status line ~every 250 ms. */
     uint32_t i = 0U;
     uint32_t temp_div = 0U;

@@ -13,28 +13,37 @@ is **no bootloader**.
 **Status:** builds clean, flashes over J-Link. Brought up and LA-validated so far:
 P106 fault-LED blink (5.00 Hz/50%), and a **500 kHz PWM pair on GPT ch6 →
 P400 (RH) / P401 (LH)**. Current mode: **two same-duty pulses 180° out of phase**
-(RH lags LH by half a period), duty adjustable 10–40% (hard cap 45%, no dead
-time). Earlier it was complementary-with-dead-time — see the GPT gotcha for both
+(RH lags LH by half a period), hard cap 45%, no dead time; the timer runs only
+during treatment. Earlier it was complementary-with-dead-time — see the GPT gotcha for both
 recipes. Also a **PWM-to-DC (PWM DAC) on P500 = GPT ch11 → CH0**: 1 kHz PWM whose
-duty is set from the measured PiPWM duty each GPT11 overflow (see Pi master-control
-below; it no longer self-sweeps). And
+duty is the slew-limited HV command, set each GPT11 overflow (see Pi master-control
+below). And
 **Footswitch forwarding: P410 (low=pressed) → P207 (Pi_Footswitch, CH13)**,
-polled + 20 ms-debounced inside that same 1 kHz GPT11 ISR (straight mirror). And
-**Pi master-control + safety interlock + power chain: treatment (LH/RH + PWM-DAC)
-runs only when PiEN (P200) HIGH AND footswitch (P410) pressed** (debounced permit),
-sequenced through **SD (P102, LOW=run) → 100 ms → HVDC (P014, HIGH=on) → 100 ms →
-signal outputs**, torn down in reverse on permit loss (`power_chain_tick`, safe
-boot = OFF). **PiPWM (P104=GTIOC1B, CH11) duty is measured by GPT1 input capture**
-and drives the analog front-end with **per-mode** mapping (PiTreatEn): **Bipolar
-PiPWM 50–85 % → HV 0–2.5 V → DAC 0–50 %**; **Monopolar PiPWM 50–100 % → HV 0–3.5 V
-→ DAC 0–70 %** (DAC full scale 100 %=5 V). The **LH/RH duty follows a per-mode
-bench calibration curve vs HV voltage** (Bipolar 45 %→30 %, Monopolar 35 %→22 %, to
-avoid RF skipping — curves in `src/main.c` / BOARD.md; the 10/20/30/40 % test
-sweep is gone). **Clock is
+polled + debounced (press 20 ms, release 3 ms) inside that same 1 kHz GPT11 ISR
+(straight mirror). And
+**Pi master-control + safety interlock + Rev A start/stop sequence (branch
+`rev-a-transformer`, Dec 2026 — NOT yet flashed or LA-verified; see
+`FIRMWARE_ANSWERS.md`):** treatment runs only with the **permit** = PiEN (P200)
+HIGH AND footswitch (P410) pressed AND PiPWM present AND no fault AND "armed"
+(fresh press after reset/fault). Start: **SD (P102, LOW=run) → 100 ms → LH/RH on,
+HV command 0 → 20 ms → HVDC (P014, HIGH=on) → HV command ramps to the Pi's target
+(slew 500 ms full scale)**. Stop: **LH/RH, HV command and HVDC off in one 1 ms
+tick**, SD shutdown 100 ms later, then a **3 s restart lockout** (after every stop
+where the drive ran, and after every reset). All of that logic is hardware-free in **`src/treat_seq.c`** (constants in
+`treat_seq.h`), tested on the PC with **`tools/host_test.sh`**; `main.c` only reads
+pins and applies outputs. **PiPWM (P104=GTIOC1B, CH11) duty is measured by GPT1
+input capture** and mapped **per mode** (PiTreatEn): **Bipolar PiPWM 50–85 % → HV
+0–2.5 V**, LH/RH per the bench curve 45 %→30 % (unchanged); **Monopolar PiPWM
+50–100 % → 0 … ceiling, LH/RH fixed 40 %** (`MONO_LHRH_DUTY_PM`). **Monopolar
+ceiling: a normal build has the 700 mV BRING-UP ceiling; the decided 5000 mV is
+built only with `-DHV_MONO_FULL_CEILING=1`** (platformio.ini) — never add that flag
+casually (40 % duty is bench-measured only up to 150 V bus). DAC full scale 100 % = 5 V (assumed, unmeasured). **Clock is
 now 120 MHz (PLL)** so 500 kHz PWM = 240 counts = ~0.42 % duty steps. And
 **PiTreatEn (P111, CH8) → mode + RLY (P408)** — **Pi-inverted polarity: P111
 HIGH=Bipolar, LOW=Monopolar** (the Pi drives the line opposite to its UI label);
-RLY = electrical inverse of P111 (Bipolar→RLY low, Monopolar→RLY high). And a
+RLY = electrical inverse of P111 (Bipolar→RLY low, Monopolar→RLY high), **but the
+relay only moves while everything is off** (a mode change mid-treatment = stop,
+switch, lockout, restart). And a
 **UART debug console on SCI ch2** (TXD2=P302, RXD2=P301 → TRS3232ECDR → RS-232,
 115200-8N1, `r_sci_uart`): a periodic status line (~250 ms) mirroring the J-Link
 debug globals, so the state is readable on a serial terminal without a debugger.
@@ -184,12 +193,24 @@ new machine. See `vendor/README.md`. The build still compiles the live
   `[GTCCRE, GTCCRF]`, set via `R_GPT_DutyCycleSet(ctrl, count, GPT_IO_PIN_GTIOCx |
   GPT_IO_PIN_ONE_SHOT_LEADING_EDGE/TRAILING_EDGE)` (full `period_counts`, not
   halved). LH pulse `[1, 1+D]`, RH pulse `[1+20, 1+20+D]` (20 = half of 40 = 180°);
-  both width `D` so equal duty. **Gotcha:** in this toggle-based mode the pulse
-  polarity depends on the GTIOR initial level — `stop_level = GPT_PIN_LEVEL_HIGH`
-  makes the `[leading,trailing]` window the HIGH pulse; LOW inverts it (you get
-  100−duty). Keep duty < 50% (capped at 45%) so the two pulses never overlap; no
-  dead time needed. Avoid edge values of 0 or ≥period (DutyCycleSet treats those
-  as 0%/100%), hence the `BASE_OFFSET` of 1.
+  both width `D` so equal duty. Keep duty < 50% (capped at 45%) so the two pulses
+  never overlap; no dead time needed. Avoid edge values of 0 or ≥period.
+  **Polarity gotcha — two recipes, do not mix them.** In one-shot pulse mode the
+  buffers move C→A / D→temp at the period end and temp→A at the first compare
+  match (UM §22.3.3.2), and the pin just toggles at each match. (1) **Current
+  (`rev-a-transformer`):** `stop_level = LOW`, and every start is done with the
+  counter stopped: `R_GPT_Reset`, write GTCCRC/D/E/F directly, set
+  `GTBER.CCRSWT` (forced transfer, UM fig. 22.36), switch the pins to the GPT,
+  `R_GPT_Start` (`drive_start()` in `main.c`). Output is LOW when stopped and the
+  `[leading, trailing]` window is the HIGH pulse from the first period. The counter
+  is stopped again in `drive_stop()`. **Not yet LA-verified — if the pulses come
+  out inverted (65 % high, overlapping) this is where to look.** (2) **Old (up to
+  `3ad40f1`, LA-validated):** counter started once at boot via plain
+  `R_GPT_DutyCycleSet` ×4 + `R_GPT_Start` with no forced transfer; that leaves one
+  unmatched toggle in the first period, so `stop_level = HIGH` was needed to get
+  positive pulses, and the timer's idle level was HIGH (hence it was never
+  stopped). Compare values written directly are `edge − 1` (the pin moves one
+  count after the match; `R_GPT_DutyCycleSet` did that subtraction itself).
 - **LA PWM1 and capture are mutually exclusive on the LA1016.** A `sigrok-cli`
   capture reinitializes the device and stops the PWM1/PWM2 generator, so you
   cannot drive an input with PWM1 *and* capture on the same Kingst at once. To
@@ -211,7 +232,7 @@ new machine. See `vendor/README.md`. The build still compiles the live
   while generating PWM (see LA gotcha), so check forwarding via J-Link: P410 =
   `PIDR 0x40040086` bit10, P207 = `PODR 0x40040040` bit7.
 - **GPIO mirrors all ride the 1 kHz GPT11 tick.** Footswitch (P410→P207, with
-  20 ms debounce), Temp_OS (P409→P112, straight/active-low), and PiSounder (P101→P407,
+  20 ms press / 3 ms release debounce), Temp_OS (P409→P112, straight/active-low), and PiSounder (P101→P407,
   straight) are each polled-and-copied inside `pwm_dac_overflow_cb`. This is a
   **level mirror** — fine for on/off enables and for the **active** buzzer on
   P407, but a 1 kHz poll cannot carry an audio-rate **tone**, so a passive buzzer
@@ -229,7 +250,8 @@ new machine. See `vendor/README.md`. The build still compiles the live
   `_WHILE_GTIOCA_LOW | _WHILE_GTIOCA_HIGH` variants so the unconnected GTIOC1A
   doesn't gate the capture. Two new NVIC slots (5/6 = `gpt_capture_a_isr`/`_b_isr`,
   events `EVENT_GPT1_CAPTURE_COMPARE_A/B`). A staleness counter on the 1 kHz tick
-  forces duty 0 if no edge arrives for 50 ms (safe when PiPWM is absent).
+  marks PiPWM invalid if no edge arrives for 50 ms; the sequencer treats that as
+  loss of permit (a stop), not just duty 0. Note the Pi sends NO PiPWM at intensity 0.
   **`R_GPT_Enable()` is REQUIRED for capture (the bug that cost an afternoon).**
   The clear/start/stop/capture event sources (GTCSR / GTSSR / GTPSR / GTICASR /
   GTICBSR) are written by `R_GPT_Enable()`, NOT by `R_GPT_Open()`. `Open` + `Start`
@@ -240,17 +262,36 @@ new machine. See `vendor/README.md`. The build still compiles the live
   target: `GTICASR` (GPT1 @ `0x40078124`) should read the capture-source bits
   (e.g. `0x3000`), not 0; GPT1 `GTCNT` (`0x40078148`) should stay small (clearing
   each period), not free-run.
-- **PiEN gating = runtime pin re-mux, NOT GPT stop.** To force LH/RH/PWM-DAC
-  (P400/P401/P500) LOW on disable, the firmware `R_IOPORT_PinCfg`s those pins
-  between their GPT function and `PORT_DIRECTION_OUTPUT|PORT_OUTPUT_LOW`; the GPT6/
-  GPT11 **counters keep running** so the 1 kHz heartbeat (and every mirror) never
-  stops. Stopping GPT6 or using its `stop_level` would NOT give LOW (its one-shot
-  pulse mode uses `stop_level=HIGH` for polarity — see the GPT gotcha). Pin re-mux
-  is done only from the GPT11 ISR (`pien_tick`) and once at boot **before** the ISR
-  starts, so no two contexts touch PFS at once. P400/P401/P500 **boot GPIO-low**
-  (safe-off) in `pin_data.c`; `main()` reads PiEN and enables only if HIGH. P200
-  (NMI pin) / P111 have **no internal pull-down** — drive them or fit external
-  pull-downs so undriven = Disabled / Bipolar.
+- **Treatment outputs: who switches what (Rev A).** The sequencer
+  (`treat_seq.c`) decides; `outputs_apply()` in `main.c` executes, **only from the
+  GPT11 tick ISR**, so no two contexts touch the pin function registers or GPT6.
+  P400/P401 are `R_IOPORT_PinCfg`'d between GPT and plain-LOW **and GPT6 is
+  started/stopped with them** (see the polarity gotcha above). P500 is GPT only
+  while HVDC is on. **GPT11 never stops** — it is the 1 ms tick for the mirrors and
+  the sequencer. P400/P401/P500 **boot GPIO-low** (`pin_data.c`), SD boots HIGH
+  (shutdown), HVDC LOW; before `R_IOPORT_Open()` all pins float. P200 (NMI pin) /
+  P111 have **no internal pull-down** — drive them or fit external pull-downs.
+  Changing a time or a ceiling = one constant in `treat_seq.h`; after any change to
+  `treat_seq.c` run `tools/host_test.sh`. Renamed debug globals: `g_ps_state` →
+  `g_seq_state`, `g_signals_enabled` → `g_drive_on`; new `g_stop_reason`,
+  `g_lockout_ms`, `g_hv_target_mv`, `g_hv_ceiling_mv`, `g_armed` (`g_hv_mv` is now
+  the *applied*, slew-limited command).
+- **Rev A work is an exchange with a bench-side assistant over GitHub.** Its
+  requirements, replies and measurements are on branch **`origin/bench`** under
+  `bench/` (`FIRMWARE_REQUIREMENTS_RevA.md`, `REPLIES.md`). **`git fetch origin` and
+  read them before each session.** We write only on `rev-a-transformer` (answers in
+  `FIRMWARE_ANSWERS.md`, LA exports under `verification/`), push after each step,
+  never commit to `main` or `bench`, never merge. Never flash a board that is
+  connected to the RF driver / HV supply; T1+T2 on the LA come first.
+- **Earliest safe pin levels: `R_BSP_WarmStart(BSP_WARM_START_RESET)` in `main.c`.**
+  Runs a dozen instructions after the reset vector (before clocks and C init; no
+  globals allowed there) and drives P500/P014/P400/P401 low and P102 high through
+  the 32-bit `PCNTR1` (bits 15..0 direction, 31..16 level). Use `PCNTR1`, not the
+  16-bit `PODR`/`PDR` names: manual and device header describe those
+  inconsistently. Strong definition in `main.c` overrides the weak FSP one.
+- **Main stack is only 1 KB (`BSP_CFG_STACK_MAIN_BYTES 0x400`).** The UART text
+  buffers in `main.c` are `static` for that reason; do not put large arrays on the
+  stack.
 - **Probe dropping off USB:** the J-Link re-enumerated mid-session
   (`1366:0101` ↔ `1366:1020`). Re-seat the cable / use a solid USB port. Check
   with `lsusb | grep -i segger`.
@@ -357,9 +398,10 @@ PLL source (OFS1 unchanged), and no external crystal is used.
   streamed over the **SCI2 UART console** at 115200-8N1 on P302 — see the UART
   gotcha — readable on a serial terminal without J-Link.)
 - **Live Pi-control state:** `tools/pi_state.sh [interval_s]` decodes the
-  Pi-driven control globals over J-Link — PiEN/`g_signals_enabled`,
-  PiPWM duty + frequency (`g_pipwm_permille`/`g_pipwm_period`) → PWM-DAC duty
-  (`g_dac_duty`), and PiTreatEn/`g_rly`. Omit the interval for a one-shot snapshot.
+  control globals over J-Link — PiEN, footswitch, permit/armed, sequencer state
+  (`g_seq_state`, last stop reason, lockout left), SD/HVDC, `g_drive_on`,
+  PiPWM duty + frequency (`g_pipwm_permille`/`g_pipwm_period`) → HV target /
+  applied / ceiling → PWM-DAC duty (`g_dac_duty`), LH/RH duty, PiTreatEn/`g_rly`. Omit the interval for a one-shot snapshot.
   Re-derives symbol addresses from `firmware.elf` each launch.
 
 ## Toolchain paths
