@@ -124,10 +124,8 @@ int main(void)
     uint32_t n;
     uint32_t ceil_mono = MONOPOLAR_HV_ACTIVE_MAX_MV;
 
-    printf("Monopolar ceiling in this build: %lu mV (%s); press during lockout: %s\n\n",
-           (unsigned long) ceil_mono,
-           HV_MONO_FULL_CEILING ? "full, -DHV_MONO_FULL_CEILING=1" : "bring-up default",
-           LOCKOUT_DISCARDS_PRESS ? "discarded (-DLOCKOUT_DISCARDS_PRESS=1)" : "starts after the wait (default)");
+    printf("Monopolar ceiling in this build: %lu mV (%s)\n\n", (unsigned long) ceil_mono,
+           HV_MONO_FULL_CEILING ? "full, -DHV_MONO_FULL_CEILING=1" : "bring-up default");
     printf("| ID | Check | Got | Expected | Result |\n|---|---|---:|---:|---|\n");
 
     /* ---- T1 (logic part): duty ---------------------------------------- */
@@ -190,30 +188,39 @@ int main(void)
     EQ("T3/S4", "release -> SD = shutdown (ms)", n, T_SD_SETTLE_MS);
     EQ("T3/S5", "state after the stop = lockout", g_out->state, SEQ_LOCKOUT);
 
-    /* ---- T5: restart lockout ------------------------------------------- */
-    EQ("T5/S5", "lockout constant (ms)", T_RESTART_LOCKOUT_MS, 3000);
-    /* press again 500 ms after the release, inside the lockout */
+    /* ---- T5: restart pause ---------------------------------------------- */
+    EQ("T5/S5", "restart pause constant (ms)", T_RESTART_LOCKOUT_MS, 3000);
+    /* a press that begins in the last ms of the pause is still discarded */
+    step(T_RESTART_LOCKOUT_MS - T_SD_SETTLE_MS - 2U);
+    g_in.fs_pressed = true;
+    step(2000U);
+    EQ("T5/N4", "press 1 ms before the pause ends, held 2 s: SD = run", g_out->sd_run, 0);
+    g_in.fs_pressed = false; step(FS_RELEASE_DEBOUNCE_MS);
+    g_in.fs_pressed = true;
+    (void) step_until(c_run, 1000U);
+    EQ("T5/N4", "fresh press after that -> running", g_out->state, SEQ_RUN);
+    g_in.fs_pressed = false;
+    step(1U);
+    (void) step_until(c_sd_off, 500U);
+    /* press again 500 ms after the release, inside the pause: discarded (note 4) */
     step(500U - T_SD_SETTLE_MS);        /* now 500 ms after the release tick     */
     g_in.fs_pressed = true;
-#if LOCKOUT_DISCARDS_PRESS
-    step(T_RESTART_LOCKOUT_MS + 2000U);
-    EQ("T5/O3", "option 'discard': press inside the lockout, held 5 s: SD = run", g_out->sd_run, 0);
-    g_in.fs_pressed = false; step(30U);
+    step(T_RESTART_LOCKOUT_MS + 5000U);
+    EQ("T5/N4", "press inside the pause, held 8 s: SD = run", g_out->sd_run, 0);
+    EQ("T5/N4", "same: drive", g_out->drive_on, 0);
+    EQ("T5/N4", "same: state = off (pause over, waiting for a fresh press)", g_out->state, SEQ_OFF);
+    g_in.fs_pressed = false; step(FS_RELEASE_DEBOUNCE_MS);
     g_in.fs_pressed = true;
     n = step_until(c_sd_run, 500U);
-    EQ("T5/O3", "option 'discard': release + new press -> SD = run (ms)", n, 1);
-#else
-    n = step_until(c_sd_run, 10000U);
-    EQ("T5/O3", "press 500 ms after stop, held -> start (ms after the stop)", 500U + n, T_RESTART_LOCKOUT_MS);
-#endif
+    EQ("T5/N4", "release + new press after the pause -> SD = run (ms)", n, 1);
     (void) step_until(c_run, 1000U);
     g_in.fs_pressed = false;
     step(1U);
     step(T_RESTART_LOCKOUT_MS + 500U);  /* wait outside the lockout              */
-    EQ("T5/S5", "state 500 ms after the lockout ended = off", g_out->state, SEQ_OFF);
+    EQ("T5/S5", "state 500 ms after the pause ended = off", g_out->state, SEQ_OFF);
     g_in.fs_pressed = true;
     n = step_until(c_sd_run, 500U);
-    EQ("T5/S5", "press outside the lockout -> SD = run (ms)", n, 1);
+    EQ("T5/S5", "press after the pause -> SD = run (ms)", n, 1);
 
     /* O8: a stop before the drive was on starts no lockout ... */
     to_idle(true, 1000U);
@@ -266,12 +273,17 @@ int main(void)
     EQ("T6/S3", "SD = shutdown 100 ms after the stop", g_out->sd_run, 0);
     step(1U);
     EQ("T6/S3", "relay switched 1 ms after SD = shutdown", g_out->mode_mono, 0);
-    n = step_until(c_sd_run, 10000U);
-    EQ("T6/S3", "restart after mode change (ms after the stop)", T_SD_SETTLE_MS + 1U + n, T_RESTART_LOCKOUT_MS);
+    step(T_RESTART_LOCKOUT_MS + 5000U);  /* footswitch still held all the time    */
+    EQ("T6/N4", "mode change, footswitch held 8 s: SD = run (no restart by itself)", g_out->sd_run, 0);
+    EQ("T6/N4", "same: drive", g_out->drive_on, 0);
+    g_in.fs_pressed = false; step(FS_RELEASE_DEBOUNCE_MS);
+    g_in.fs_pressed = true;
+    n = step_until(c_sd_run, 500U);
+    EQ("T6/N4", "fresh press after the mode change -> SD = run (ms)", n, 1);
     (void) step_until(c_run, 1000U);
     (void) step_until(c_at_target, 2000U);
-    EQ("T6/S3", "after the restart: bipolar HV command (mV)", g_out->hv_applied_mv, 2500);
-    EQ("T6/S3", "after the restart: bipolar duty (per-mille)", g_out->lhrh_duty_pm, 300);
+    EQ("T6/S3", "after the fresh press: bipolar HV command (mV)", g_out->hv_applied_mv, 2500);
+    EQ("T6/S3", "after the fresh press: bipolar duty (per-mille)", g_out->lhrh_duty_pm, 300);
 
     /* ---- T7: reset with the footswitch held ---------------------------- */
     sim_reset(true);
@@ -290,13 +302,25 @@ int main(void)
     inputs(true, false, true, 1000U, true, false);
     step(300U);
     g_in.fs_pressed = true;
-#if LOCKOUT_DISCARDS_PRESS
-    step(T_RESTART_LOCKOUT_MS + 2000U);
-    EQ("T7/O3", "option 'discard': press inside the boot lockout, held: SD = run", g_out->sd_run, 0);
-#else
-    n = step_until(c_sd_run, 10000U);
-    EQ("T7/S5", "fresh press 300 ms after reset, held -> start (ms after reset)", 300U + n, T_RESTART_LOCKOUT_MS);
-#endif
+    step(T_RESTART_LOCKOUT_MS + 5000U);
+    EQ("T7/N4", "press 300 ms after reset (inside the boot pause), held: SD = run", g_out->sd_run, 0);
+    g_in.fs_pressed = false; step(FS_RELEASE_DEBOUNCE_MS);
+    g_in.fs_pressed = true;
+    n = step_until(c_sd_run, 500U);
+    EQ("T7/N4", "fresh press after the boot pause -> SD = run (ms)", n, 1);
+
+    /* stop by PiEN with the footswitch held: PiEN back does not restart */
+    to_running(true, 1000U);
+    g_in.pien = false; step(50U);
+    g_in.pien = true;  step(T_RESTART_LOCKOUT_MS + 5000U);
+    EQ("N4", "PiEN dropped and restored, footswitch held: drive", g_out->drive_on, 0);
+    EQ("N4", "same: SD = run", g_out->sd_run, 0);
+
+    /* stop by a Pi PWM gap with the footswitch held: PWM back does not restart */
+    to_running(true, 1000U);
+    g_in.pipwm_valid = false; step(50U);
+    g_in.pipwm_valid = true;  step(T_RESTART_LOCKOUT_MS + 5000U);
+    EQ("N4", "Pi PWM gap, footswitch held: drive", g_out->drive_on, 0);
 
     /* ---- S6: fault ------------------------------------------------------ */
     to_running(true, 1000U);

@@ -25,11 +25,12 @@ polled + debounced (press 20 ms, release 3 ms) inside that same 1 kHz GPT11 ISR
 `rev-a-transformer`, Dec 2026 — NOT yet flashed or LA-verified; see
 `FIRMWARE_ANSWERS.md`):** treatment runs only with the **permit** = PiEN (P200)
 HIGH AND footswitch (P410) pressed AND PiPWM present AND no fault AND "armed"
-(fresh press after reset/fault). Start: **SD (P102, LOW=run) → 100 ms → LH/RH on,
+(a press that begins after the last stop/reset/fault and after the restart pause). Start: **SD (P102, LOW=run) → 100 ms → LH/RH on,
 HV command 0 → 20 ms → HVDC (P014, HIGH=on) → HV command ramps to the Pi's target
 (slew 500 ms full scale)**. Stop: **LH/RH, HV command and HVDC off in one 1 ms
-tick**, SD shutdown 100 ms later, then a **3 s restart lockout** (after every stop
-where the drive ran, and after every reset). All of that logic is hardware-free in **`src/treat_seq.c`** (constants in
+tick**, SD shutdown 100 ms later, then a **3 s restart pause** (after every stop
+where the drive ran, and after every reset; a minimum pause, NOT a discharge
+guarantee — the bus decays with ~54 s; a press during it is discarded). All of that logic is hardware-free in **`src/treat_seq.c`** (constants in
 `treat_seq.h`), tested on the PC with **`tools/host_test.sh`**; `main.c` only reads
 pins and applies outputs. **PiPWM (P104=GTIOC1B, CH11) duty is measured by GPT1
 input capture** and mapped **per mode** (PiTreatEn): **Bipolar PiPWM 50–85 % → HV
@@ -43,7 +44,7 @@ now 120 MHz (PLL)** so 500 kHz PWM = 240 counts = ~0.42 % duty steps. And
 HIGH=Bipolar, LOW=Monopolar** (the Pi drives the line opposite to its UI label);
 RLY = electrical inverse of P111 (Bipolar→RLY low, Monopolar→RLY high), **but the
 relay only moves while everything is off** (a mode change mid-treatment = stop,
-switch, lockout, restart). And a
+switch, pause, wait for a fresh press). And a
 **UART debug console on SCI ch2** (TXD2=P302, RXD2=P301 → TRS3232ECDR → RS-232,
 115200-8N1, `r_sci_uart`): a periodic status line (~250 ms) mirroring the J-Link
 debug globals, so the state is readable on a serial terminal without a debugger.

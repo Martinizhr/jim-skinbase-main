@@ -198,29 +198,36 @@ J-Link (`PIDR 0x40040086` bit10 = P410, `PODR 0x40040040` bit7 = P207).
     | Start f | HV command ramps from 0 to the Pi's target, first step 1 ms later | `HV_SLEW_FULL_SCALE_MS` = 500 ms full scale |
     | **Stop** | **same 1 ms tick: LH/RH off, HV command 0 (no ramp), P500 low, HVDC off** | |
     | Stop + 100 ms | SD = shutdown (P102 HIGH) | `T_SD_SETTLE_MS` |
-    | Lockout | no start until 3000 ms after the stop | `T_RESTART_LOCKOUT_MS` = 3000 ms (provisional: bus decay with the drive off is unmeasured) |
+    | Pause | no start until 3000 ms after the stop; a press during it is discarded | `T_RESTART_LOCKOUT_MS` = 3000 ms |
 
     - **Stop causes** (shown as `STOP=` / `g_stop_reason`): `footswitch`, `PiEN`,
       `PiPWM` (missing/stale — at intensity 0 the Pi sends no PWM, so that is a
       stop), `mode` (PiTreatEn changed while active), `fault`, and `boot`.
-    - **Restart lockout:** starts at every stop in which LH/RH had been switched
-      on (HVDC is not relied on), and at every MCU reset (bus assumed charged). A
-      stop during the first 100 ms, before the drive was on, starts none. A press
-      during the lockout starts treatment when the lockout ends, if still held
-      (Martin's decision; `LOCKOUT_DISCARDS_PRESS 1` gives "new press needed").
-    - **Fresh press:** after a reset or a fault, a footswitch that is already held
-      does not start treatment; it must be released and pressed again.
+    - **Restart pause (`T_RESTART_LOCKOUT_MS`, shown as state `LOCKOUT`):** a
+      **minimum pause between treatments, NOT a discharge guarantee.** Bench
+      measurement (14 Dec 2026): with the drive off the HV bus decays with a time
+      constant of about 54 s (half after 35 s), so after 3 s it is still almost
+      full and a restart overshoots 1.6–2× for a few cycles. Do not lengthen the
+      constant for that. The pause starts at every stop in which LH/RH had been
+      switched on (HVDC is not relied on) and at every MCU reset; a stop in the
+      first 100 ms, before the drive was on, starts none.
+    - **Fresh press (Martin, 14 Dec 2026):** RF starts only on a footswitch press
+      that **begins** when no pause is running. A press during the pause is
+      discarded, and after *every* stop (footswitch, PiEN, PiPWM gap, mode change,
+      fault) and after a reset, a footswitch that is still held does nothing: it
+      must be released and pressed again. RF never starts by itself. (`ARM=1` /
+      `g_armed` = the next press will count.)
     - **Input conditioning:** PiTreatEn is debounced 20 ms both ways
       (`MODE_DEBOUNCE_MS`). A PiPWM period outside 50 Hz–20 kHz
       (`PIPWM_FREQ_MIN_HZ`/`MAX_HZ`, provisional and wide until the Pi's real
       frequency is recorded) is ignored; 50 ms of that = PiPWM missing = stop.
       `g_pipwm_bad_periods` counts them.
     - **Mode change (relay):** RLY moves only in the OFF/LOCKOUT states. A PiTreatEn
-      change during treatment = stop → SD shutdown → relay switches → lockout →
-      normal start if the permit is still there.
+      change during treatment = stop → SD shutdown → relay switches → pause →
+      wait for a fresh press.
     - **Fault input:** the path exists (`fault_inputs()` in `main.c`) but no source
       is enabled. Over-temperature is still only forwarded to the Pi.
-    - **Boot:** SD shutdown, HVDC off, LH/RH/P500 plain low, lockout running. These
+    - **Boot:** SD shutdown, HVDC off, LH/RH/P500 plain low, restart pause running. These
       five pins are driven to those levels in `R_BSP_WarmStart(BSP_WARM_START_RESET)`
       (`main.c`), about 45 µs after reset release (estimate: 29–32 µs MCU reset wait
       + ~12 instructions at 2 MHz), i.e. before clock and C start-up; the pin table
@@ -259,7 +266,7 @@ J-Link (`PIDR 0x40040086` bit10 = P410, `PODR 0x40040040` bit7 = P207).
   serial terminal — no debugger needed. TX-only in practice (RX wired, unused).
   Line: `PiEN FS PERMIT ARM SEQ STOP LOCK SD HVDC drv mode | PiPWM% CEIL HVt HV DAC%
   LH/RH% RLY | T SND OS` — `SEQ` = sequencer state (`OFF LOCKOUT SD_SETTLE DRIVE RUN
-  STOP_SD`), `STOP` = reason of the last stop, `LOCK` = lockout ms left, `CEIL` = active
+  STOP_SD`), `STOP` = reason of the last stop, `LOCK` = restart-pause ms left, `CEIL` = active
   HV ceiling, `HVt` = HV target from the Pi, `HV` = applied (slew-limited) HV command.
   A boot banner prints the ceiling (`BRING-UP`/`FULL`) and the sequence constants.
   Integer-formatted (no float printf). Read it via the RS-232 / USB-serial adapter:

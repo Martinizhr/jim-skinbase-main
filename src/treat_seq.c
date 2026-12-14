@@ -100,7 +100,7 @@ bool seq_pipwm_period_ok(uint32_t period_counts, uint32_t counts_per_second)
 
 void seq_init(seq_t * s, bool mode_mono)
 {
-    s->out.state         = SEQ_LOCKOUT;      /* S5: bus assumed charged at boot */
+    s->out.state         = SEQ_LOCKOUT;      /* S5: the pause also runs at boot */
     s->out.last_stop     = SEQ_STOP_BOOT;
     s->out.permit        = false;
     s->out.armed         = false;            /* S6: fresh press after a reset   */
@@ -116,7 +116,6 @@ void seq_init(seq_t * s, bool mode_mono)
     s->timer_ms          = 0U;
     s->hv_applied_uv     = 0U;
     s->drive_was_on      = false;
-    s->fs_prev           = false;
 }
 
 /* S4/S6: drive off, HV command to 0 without slew, HVDC off, all in this tick.
@@ -127,11 +126,13 @@ static void seq_stop(seq_t * s, seq_stop_t reason)
     s->out.hvdc_on   = false;
     s->hv_applied_uv = 0U;
     s->out.last_stop = reason;
+    s->out.armed     = false;            /* bench note 4: fresh press after every stop */
     s->timer_ms      = T_SD_SETTLE_MS;
     s->out.state     = SEQ_STOP_SD;
 
-    /* S5/O8: lockout after every stop in which the drive had been switched on,
-     * whether or not HVDC came on (it is not known that HVDC controls anything). */
+    /* S5/O8: restart pause after every stop in which the drive had been switched
+     * on, whether or not HVDC came on (it is not known that HVDC controls
+     * anything). A minimum pause, not a discharge guarantee. */
     if (s->drive_was_on)
     {
         s->out.lockout_ms = T_RESTART_LOCKOUT_MS;   /* counted from the stop */
@@ -143,9 +144,11 @@ const seq_out_t * seq_tick(seq_t * s, const seq_in_t * in)
 {
     seq_out_t * o = &s->out;
 
-    /* S6: after a reset or a fault the footswitch must be seen released before a
-     * press counts. */
-    if (in->fault)
+    /* A press counts only if it BEGINS while nothing forbids a start: the
+     * footswitch must be seen released with no fault and no restart pause running
+     * (S6; bench note 4). Every stop, the pause and a fault take that away again,
+     * so a footswitch that is held through any of them never starts RF by itself. */
+    if (in->fault || (o->lockout_ms > 0U))
     {
         o->armed = false;
     }
@@ -153,14 +156,10 @@ const seq_out_t * seq_tick(seq_t * s, const seq_in_t * in)
     {
         o->armed = true;
     }
-
-    /* O3, only if LOCKOUT_DISCARDS_PRESS: a press that begins during the lockout
-     * does not count; the footswitch must be released and pressed again. */
-    if (LOCKOUT_DISCARDS_PRESS && (o->lockout_ms > 0U) && in->fs_pressed && (!s->fs_prev))
+    else
     {
-        o->armed = false;
+        /* pressed: keeps whatever it had */
     }
-    s->fs_prev = in->fs_pressed;
 
     o->permit = in->pien && in->fs_pressed && in->pipwm_valid && (!in->fault) && o->armed;
 
@@ -187,7 +186,7 @@ const seq_out_t * seq_tick(seq_t * s, const seq_in_t * in)
             o->mode_mono = in->mode_mono;   /* S3: the relay moves only here, all is off */
             if (o->lockout_ms > 0U)
             {
-                o->state = SEQ_LOCKOUT;                             /* S5: start refused */
+                o->state = SEQ_LOCKOUT;                             /* S5: pause, no start */
             }
             else if (o->permit)
             {

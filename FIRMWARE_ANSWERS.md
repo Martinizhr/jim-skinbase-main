@@ -2,9 +2,24 @@
 
 Reply to `bench/FIRMWARE_REQUIREMENTS_RevA.md`, **revision 2** (commit `c4be582` on `origin/bench`), written 14 December 2026 by the firmware-side assistant. Baseline `3ad40f1`, branch `rev-a-transformer`.
 
-**Status (update 2, 14 December 2026): implemented and pushed, after the go-ahead in `bench/REPLIES.md` reply 1 (`ed0fcbe`).** The sequencer logic is tested on the PC. **Nothing is flashed, nothing is measured on a board.** The gates stand: the bench measurement of the pins in reset first, then T1 and T2 on the logic analyser, before anything is joined to the RF board.
+**Status (update 3, 14 December 2026, late): base changed as bench notes 2 and 4 ask, PC test passes, pushed.** Still nothing flashed and nothing measured on a board. Q14 and the swept start follow in the next pushes.
 
-New in this update: the section "Response to bench reply 1" directly below, the table "What is implemented", and "Verification". The answers Q1 to Q13 and objections O1 to O12 are as first written, apart from notes marked *(update 2)*.
+Read in this order: "Response to bench notes 2 and 4" (new), "Response to bench reply 1", then "What is implemented" and "Verification". The answers Q1 to Q13 and objections O1 to O12 are as first written, apart from notes marked *(update 2)* or *(update 3)*.
+
+## Response to bench notes 2 and 4
+
+| Note | What the firmware does now |
+|---|---|
+| Note 4, item 1 | **A press during the restart pause is discarded.** RF starts only on a press that begins when no pause is running. The constant `LOCKOUT_DISCARDS_PRESS` is removed, there is one behaviour |
+| Note 4, S3 | After a mode change: stop, relay switches with everything off, then the firmware waits for a fresh press. A footswitch held through the change does nothing |
+| Note 2 | `T_RESTART_LOCKOUT_MS` stays 3000 ms and is now described in `src/treat_seq.h` and `BOARD.md` as a minimum pause between treatments, with your 54 s decay figure, and with the warning not to lengthen it as a discharge guarantee |
+
+**One thing I made uniform, please confirm.** I read "RF must not start by itself" as a rule for every stop, not only for the pause. So after *any* stop a footswitch that is still held does nothing until it is released and pressed again. That also covers the two cases the notes do not name:
+
+- a stop in the first 100 ms of a start, where no pause runs (for example PiEN drops and returns), and
+- PiEN or the Pi PWM dropping out and coming back while the footswitch stays down.
+
+**One case is left as it was, and Martin may want to decide it.** Before any start, a footswitch that is pressed while the permit is incomplete still counts once the permit completes. Example: the operator presses at intensity 0 (the Pi sends no PWM), then raises the intensity: RF starts with the footswitch already down. The same if PiEN comes after the press. This is how the July firmware behaved, and it is not a restart, so I did not change it. Requiring that the press comes last is a small change in `src/treat_seq.c`.
 
 ## Response to bench reply 1
 
@@ -14,7 +29,7 @@ New in this update: the section "Response to bench reply 1" directly below, the 
 |---|---|
 | D1 (rev. 2) | Monopolar duty fixed 40.0 %, `MONO_LHRH_DUTY_PM = 400` (96 counts). 350 is a one-line fallback |
 | S5 (rev. 2) | `T_RESTART_LOCKOUT_MS = 3000` |
-| O3 (Martin) | A press during the lockout starts treatment when the lockout ends, if still held. The other behaviour is the constant `LOCKOUT_DISCARDS_PRESS = 1`. In both settings a footswitch held across a mode change restarts after the lockout (S3) |
+| O3 (Martin) | *(update 3: reversed by bench note 4, see above.)* ~~A press during the lockout starts treatment when the lockout ends, if still held~~ |
 | O4, Q7 | Footswitch press accepted after 20 ms, release after 3 ms: `FS_PRESS_DEBOUNCE_MS`, `FS_RELEASE_DEBOUNCE_MS`. Side effect: the Pi also sees the release 17 ms earlier, because the Pi_Footswitch output follows the same debounced state |
 | O5 | Pi PWM periods outside a frequency window are ignored: they neither update the duty nor count as "PWM present". 50 ms of that is a missing PWM, so a stop. See the open point below |
 | O8 | The lockout starts at every stop in which LH/RH had been switched on, and at boot. A stop in the first 100 ms (drive not yet on) starts none |
@@ -184,7 +199,7 @@ All [code] plus [manual, UM 22.3.3.2].
 
 **O2. The Pi does not know about the lockout or the fresh-press rule.** The footswitch state is still forwarded to the Pi unchanged. During the 3 s lockout, and after a reset with the footswitch held, the Pi sees "pressed" while no RF is produced. If the Pi counts treatment time or dose from the footswitch, it will count wrongly. There is no line from the MCU back to the Pi that says "RF is on". I have no solution for this inside the firmware alone.
 
-**O3. S5: what "refused" means.** *(update 2: decided by Martin, "delayed"; implemented with the constant `LOCKOUT_DISCARDS_PRESS`.)* I read it as "delayed": a press inside the lockout starts treatment when the lockout ends, if the footswitch is still held. Reason: S3 asks for "a normal start if the permit is still there" after a mode change, which has to wait for the same lockout. The other reading is that the press is discarded and a new press is needed. Either is a one-line difference. **Martin should choose**, because a start up to 3 s after the press may surprise the operator.
+**O3. S5: what "refused" means.** *(update 3: decided by Martin in bench note 4: the press is discarded.)* I read it as "delayed": a press inside the lockout starts treatment when the lockout ends, if the footswitch is still held. Reason: S3 asks for "a normal start if the permit is still there" after a mode change, which has to wait for the same lockout. The other reading is that the press is discarded and a new press is needed. Either is a one-line difference. **Martin should choose**, because a start up to 3 s after the press may surprise the operator.
 
 **O4. Footswitch release takes 20 ms to count.** *(update 2: now 3 ms.)* See Q7. If the stop should be faster, the release can be accepted after 2 to 3 ms while the press keeps its 20 ms. I will not change it unless asked.
 
@@ -216,10 +231,10 @@ All [code] plus [manual, UM 22.3.3.2].
 | V5, O5 | Stale or implausible Pi PWM is a loss of permit | `src/treat_seq.c`, `src/main.c` |
 | S1 | SD run → 100 ms → drive on, HV 0 → `T_DRIVE_BEFORE_HV_MS = 20` → HVDC on → HV ramps, first step 1 ms later | `src/treat_seq.c` |
 | S2 | Timer restarted for each start, idle level low; synchronised duty updates. **Unverified, see Q6** | `src/main.c` |
-| S3 | Mode change while active: stop, relay switches when everything is off, normal start after the lockout | `src/treat_seq.c` |
+| S3 | Mode change while active: stop, relay switches when everything is off, then a fresh press is needed | `src/treat_seq.c` |
 | S4 | Drive off, HV 0, PWM-DAC pin low, HVDC off in one tick; SD shutdown 100 ms later | `src/treat_seq.c`, `src/main.c` |
-| S5 | `T_RESTART_LOCKOUT_MS = 3000` from the stop, and at boot | `src/treat_seq.c` |
-| S6 | Fault input: immediate stop, fresh press required; also after reset. No fault source is enabled | `src/treat_seq.c` |
+| S5 | Restart pause `T_RESTART_LOCKOUT_MS = 3000` from the stop, and at boot. A press during it is discarded. A minimum pause, not a discharge guarantee | `src/treat_seq.c` |
+| S6 | Fault input: immediate stop. A fresh press is required after a fault, a reset and every other stop. No fault source is enabled | `src/treat_seq.c` |
 | S7 | Safe levels about 45 µs after reset release, again from the pin table in `main()` | `src/main.c` |
 | S8 | `OV_LATCH_PIN` = P105, `OV_LATCH_ENABLE = 0` | `src/main.c` |
 | G1, G2 | Status line: `SEQ=` state, `STOP=` reason, `LOCK=` ms left, `CEIL=`, `HVt=` target, `HV=` applied. Same values as RAM globals; `tools/pi_state.sh` updated | `src/main.c` |
@@ -233,14 +248,13 @@ Not changed: the pin table in the FSP variant, so `vendor/` is untouched. The re
 
 ### Done
 
-1. **Build.** `pio run -t clean && pio run` succeeds without warnings, for the default (bring-up ceiling) and for `-DHV_MONO_FULL_CEILING=1`. The option bytes are in place and the image is 15.7 KB.
-2. **Sequencer logic on the PC.** `tools/host_test.sh` compiles `src/treat_seq.c` with the PC's compiler and steps it in 1 ms ticks through the cases of section 6. Three builds are run:
+1. **Build.** `pio run -t clean && pio run` succeeds without warnings, for the default (bring-up ceiling) and for `-DHV_MONO_FULL_CEILING=1`. The option bytes are in place.
+2. **Logic on the PC.** `tools/host_test.sh` compiles the hardware-free code with the PC's compiler and steps it through the cases of section 6. Two builds are run:
 
 | Build | Result |
 |---|---|
-| Default: bring-up ceiling 700 mV | 82 checks, 0 failed |
-| Full ceiling 5000 mV | 81 checks, 0 failed |
-| Option `LOCKOUT_DISCARDS_PRESS = 1` | 83 checks, 0 failed |
+| Default: bring-up ceiling 700 mV | 93 checks, 0 failed |
+| Full ceiling 5000 mV | 92 checks, 0 failed |
 
 In addition nine rules are checked on every simulated tick and none was broken: HVDC never on without drive and SD run; drive never on with SD in shutdown; no HV command without HVDC; HV command never above the ceiling; duty never above 45 %; monopolar duty always the fixed value; the relay never moves while SD = run; the HV command never rises faster than the slew limit, and never falls faster while running.
 
@@ -269,10 +283,15 @@ Selected rows of the default build. Times are 1 ms ticks of the simulated sequen
 | T3/S4 | release: SD still run | 1 | 1 | pass |
 | T3/S4 | release -> SD = shutdown (ms) | 100 | 100 | pass |
 | T3/S5 | state after the stop = lockout | 1 | 1 | pass |
-| T5/S5 | lockout constant (ms) | 3000 | 3000 | pass |
-| T5/O3 | press 500 ms after stop, held -> start (ms after the stop) | 3000 | 3000 | pass |
-| T5/S5 | state 500 ms after the lockout ended = off | 0 | 0 | pass |
-| T5/S5 | press outside the lockout -> SD = run (ms) | 1 | 1 | pass |
+| T5/S5 | restart pause constant (ms) | 3000 | 3000 | pass |
+| T5/N4 | press 1 ms before the pause ends, held 2 s: SD = run | 0 | 0 | pass |
+| T5/N4 | fresh press after that -> running | 4 | 4 | pass |
+| T5/N4 | press inside the pause, held 8 s: SD = run | 0 | 0 | pass |
+| T5/N4 | same: drive | 0 | 0 | pass |
+| T5/N4 | same: state = off (pause over, waiting for a fresh press) | 0 | 0 | pass |
+| T5/N4 | release + new press after the pause -> SD = run (ms) | 1 | 1 | pass |
+| T5/S5 | state 500 ms after the pause ended = off | 0 | 0 | pass |
+| T5/S5 | press after the pause -> SD = run (ms) | 1 | 1 | pass |
 | S5/O8 | stop before the drive was on: lockout (ms) | 0 | 0 | pass |
 | S5/O8 | same: next press -> SD = run (ms) | 1 | 1 | pass |
 | S5/O8 | drive on, HVDC still off | 0 | 0 | pass |
@@ -280,12 +299,18 @@ Selected rows of the default build. Times are 1 ms ticks of the simulated sequen
 | T6/V5 | Pi PWM stale: drive off in the same tick | 0 | 0 | pass |
 | T6/S3 | relay still monopolar 1 ms before SD = shutdown | 1 | 1 | pass |
 | T6/S3 | relay switched 1 ms after SD = shutdown | 0 | 0 | pass |
-| T6/S3 | restart after mode change (ms after the stop) | 3000 | 3000 | pass |
+| T6/N4 | mode change, footswitch held 8 s: SD = run (no restart by itself) | 0 | 0 | pass |
+| T6/N4 | same: drive | 0 | 0 | pass |
+| T6/N4 | fresh press after the mode change -> SD = run (ms) | 1 | 1 | pass |
 | T7/S6 | 10 s after reset, footswitch held: SD = run | 0 | 0 | pass |
 | T7/S6 | 10 s after reset, footswitch held: drive | 0 | 0 | pass |
 | T7/S6 | stop reason after reset = boot | 1 | 1 | pass |
 | T7/S6 | release + fresh press -> SD = run (ms) | 1 | 1 | pass |
-| T7/S5 | fresh press 300 ms after reset, held -> start (ms after reset) | 3000 | 3000 | pass |
+| T7/N4 | press 300 ms after reset (inside the boot pause), held: SD = run | 0 | 0 | pass |
+| T7/N4 | fresh press after the boot pause -> SD = run (ms) | 1 | 1 | pass |
+| N4 | PiEN dropped and restored, footswitch held: drive | 0 | 0 | pass |
+| N4 | same: SD = run | 0 | 0 | pass |
+| N4 | Pi PWM gap, footswitch held: drive | 0 | 0 | pass |
 | S6 | fault: drive off in the same tick | 0 | 0 | pass |
 | S6 | 10 s after the fault cleared, footswitch held: drive | 0 | 0 | pass |
 | O4 | footswitch press accepted after (ms) | 20 | 20 | pass |
@@ -322,7 +347,7 @@ The complete tables print when `tools/host_test.sh` is run.
 | T2 | Order and times of SD, LH/RH, HVDC, PWM-DAC; first pulses complete | As you asked: 100 MHz or more, several starts, with first LH width, first RH width, LH-to-RH delay and any overlap stated for each |
 | T3 | Drive, PWM-DAC and HVDC off together; SD 100 ms later | SD and HVDC have no LA channel assigned yet; two spare channels are needed |
 | T4 | PWM-DAC duty against time for a full-scale step | |
-| T5 | Lockout: second press inside and outside 3 s | Real footswitch, or LA PWM1 with state read over J-Link |
+| T5 | Restart pause: a press inside the 3 s is discarded, a press after it starts | Real footswitch, or LA PWM1 with state read over J-Link |
 | T6 | Pi PWM removed, PiEN dropped, PiTreatEn changed while running | |
 | T7 | Reset with the footswitch held | |
 | T8 | Pi PWM 100 % gives 14 % PWM-DAC duty | |

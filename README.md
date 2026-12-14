@@ -32,8 +32,9 @@ channel assignments and **`CLAUDE.md`** for build details and hard‑won gotchas
   the footswitch (P410) pressed and PiPWM present**. Start: **SD run → 100 ms →
   LH/RH on with HV command 0 → 20 ms → HVDC on → HV command ramps up (500 ms full
   scale)**. Stop: LH/RH, HV command and HVDC off in the same 1 ms tick, SD shutdown
-  100 ms later, then a **3 s restart lockout**. After a reset or fault a fresh
-  footswitch press is required. Logic in `src/treat_seq.c`, PC test
+  100 ms later, then a **3 s restart pause** (a minimum pause, not a discharge
+  guarantee). RF starts only on a footswitch press that begins after the pause;
+  after any stop, reset or fault a held footswitch does nothing. Logic in `src/treat_seq.c`, PC test
   `tools/host_test.sh`. Safe boot = everything off.
 - **Pi master‑control:**
   - **PiEN (P200)** — master enable (one half of the treatment permit; see above).

@@ -53,18 +53,17 @@
 /* ---- Sequence times (1 tick = 1 ms) ------------------------------------- */
 #define T_SD_SETTLE_MS               (100U)  /* SD=run -> drive; stop -> SD=shutdown */
 #define T_DRIVE_BEFORE_HV_MS         (20U)   /* S1(d): drive runs before HVDC        */
-#define T_RESTART_LOCKOUT_MS         (3000U) /* S5: from the stop, and at boot.
-                                              * Expect a change: the bus decay with
-                                              * the drive off is not measured yet    */
+#define T_RESTART_LOCKOUT_MS         (3000U) /* S5: minimum pause between treatments,
+                                              * from the stop, and at boot           */
 
-/* O3 (Martin, 2026-12-14): a footswitch press during the lockout is NOT
- * discarded; treatment starts when the lockout ends if the footswitch is still
- * held. Set to 1 for the other behaviour: a press that begins during the lockout
- * is discarded and a new press is needed. (A footswitch held across a mode
- * change starts again after the lockout in both settings, S3.) */
-#ifndef LOCKOUT_DISCARDS_PRESS
- #define LOCKOUT_DISCARDS_PRESS      (0)
-#endif
+/* The restart pause is NOT a discharge guarantee (bench note 2): with the drive
+ * off the HV bus decays with a time constant of about 54 s, so after 3 s it is
+ * still almost fully charged and a restart overshoots. Do not lengthen it for
+ * that purpose.
+ *
+ * Bench note 4 (Martin, 2026-12-14): a footswitch press during the pause is
+ * DISCARDED. RF starts only on a press that begins after the pause has ended,
+ * also after a mode change (S3) -- the operator must never get RF "by itself". */
 
 /* ---- Input conditioning (1 tick = 1 ms) --------------------------------- */
 #define FS_PRESS_DEBOUNCE_MS         (20U)   /* footswitch press must hold this long */
@@ -81,7 +80,7 @@
 typedef enum
 {
     SEQ_OFF = 0,        /* everything off, start allowed                       */
-    SEQ_LOCKOUT,        /* everything off, start refused until the timer ends  */
+    SEQ_LOCKOUT,        /* everything off, restart pause running: no start     */
     SEQ_SD_SETTLE,      /* SD = run, waiting T_SD_SETTLE_MS                    */
     SEQ_DRIVE_ONLY,     /* LH/RH running, HV command 0, HVDC off               */
     SEQ_RUN,            /* HVDC on, HV command slewing to / following target   */
@@ -114,7 +113,8 @@ typedef struct
     seq_state_t state;
     seq_stop_t  last_stop;
     bool        permit;        /* all start conditions met this tick           */
-    bool        armed;         /* footswitch was seen released since reset/fault */
+    bool        armed;         /* footswitch seen released, with no pause running,
+                                * since the last stop / reset / fault            */
     bool        mode_mono;     /* relay position: true = monopolar             */
     bool        sd_run;        /* SD line: true = run                          */
     bool        drive_on;      /* LH/RH pulses                                 */
@@ -132,11 +132,10 @@ typedef struct
     uint32_t  timer_ms;        /* settle timer of the current state            */
     uint32_t  hv_applied_uv;   /* slew limiter state, microvolts               */
     bool      drive_was_on;    /* LH/RH were switched on in this run (O8)      */
-    bool      fs_prev;         /* footswitch state of the previous tick        */
 } seq_t;
 
-/* Reset state: everything off, restart lockout running (the bus is assumed
- * charged), fresh footswitch press required. mode_mono is the relay position to
+/* Reset state: everything off, restart pause running, fresh footswitch press
+ * required. mode_mono is the relay position to
  * start from. */
 void seq_init(seq_t * s, bool mode_mono);
 
