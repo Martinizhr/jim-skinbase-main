@@ -112,6 +112,6 @@ Not changed: the stop (S4) stays "everything off in one tick". Running the drive
 At 10 V bus the switching margin was measured against frequency. With a fixed 40 % it shrinks to about 11 ns at 650 kHz; with a constant gap between the two pulses it stays at 59 to 68 ns.
 
 - **The pulse width during the sweep must keep the gap constant** (24 counts between the end of one pulse and the start of the other, as at 500 kHz and 40 %). A fixed percentage is not acceptable. This turns the "default" in note 4 into a requirement.
-- **Start frequency default: 600 kHz (200 counts)**, as a named constant; 650 kHz (185 counts) remains a settable value. (Martin to confirm; he had said 650 kHz.)
+- **Start frequency default: 600 kHz (200 counts)**, as a named constant; 650 kHz (185 counts) remains a settable value. **Confirmed by Martin on 14 December.**
 - For information: 493 to 507 kHz, the datasheet range of the internal oscillator, changes the output by about ±7 % and does not change the switching margin. No action.
 
