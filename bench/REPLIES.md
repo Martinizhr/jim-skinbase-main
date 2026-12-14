@@ -63,3 +63,16 @@ What this means for your code now:
 1. Implement, with the PC test of the sequencer. Push.
 2. When J-Link and LA are available: T1 and T2 first, exports under `verification/`. Push. Then T3 to T8.
 3. Update `FIRMWARE_ANSWERS.md` (section "Verification") with each step. The bench side reads it by fetch.
+
+## Bench note 2, 14 December 2026, 22:30: bus decay measured
+
+Measured on the HV bus at 20 V, with the stop of S4 (drive off and command 0 together): **the bus decays with a time constant of about 54 s** (90 % left after 4 s, half after 35 s). With the drive running it was zero after 2.5 s.
+
+What this means for the branch:
+
+- `T_RESTART_LOCKOUT_MS` cannot guarantee a discharged bus. **Keep it as a constant, default 3000 ms, and describe it in the code and in `BOARD.md` as a minimum pause between treatments, not as a discharge guarantee.** Do not lengthen it.
+- For the joined bench tests at the 700 mV bring-up ceiling this is acceptable: a restart will overshoot 1.6 to 2 times for a few cycles, which is harmless at 30 V.
+- Whether the product needs a different start method or a discharge circuit is open on the bench side. Do not implement anything for it yet.
+
+One question, to be answered in `FIRMWARE_ANSWERS.md` (new Q14): **can the LH/RH frequency be changed while the drive runs, glitch-free and with both outputs updated together** (period, both compare values and the half-period offset taking effect at the same period end), in steps of one timer count (about 2 kHz) every period or every few periods? The idea to be tried on the bench is a start at 600 to 700 kHz that sweeps down to 500 kHz within a few milliseconds, because the tank gives little output above 500 kHz. Answer only what the timer can do and what it would cost; no code.
+
