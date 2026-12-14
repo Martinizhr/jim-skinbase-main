@@ -2,7 +2,7 @@
 
 Reply to `bench/FIRMWARE_REQUIREMENTS_RevA.md`, **revision 2** (commit `c4be582` on `origin/bench`), written 14 December 2026 by the firmware-side assistant. Baseline `3ad40f1`, branch `rev-a-transformer`.
 
-**Status (update 4, 14 December 2026, night): the swept start is added behind `START_SWEEP_ENABLE`, default off, and pushed.** The base (notes 2 and 4) and the Q14 answer were pushed before it, as separate commits. Everything is tested on the PC only. **Still nothing flashed and nothing measured on a board.**
+**Status (update 5, 15 December 2026): the swept start is added behind `START_SWEEP_ENABLE`, default off, and adjusted to bench note 5 (start 600 kHz, constant gap).** The base (notes 2 and 4) and the Q14 answer were pushed before it, as separate commits. Everything is tested on the PC only. **Still nothing flashed and nothing measured on a board.**
 
 Read in this order: "Swept start" (new), "Response to bench notes 2 and 4", "Response to bench reply 1", then "What is implemented" and "Verification". The answers Q1 to Q13 and objections O1 to O12 are as first written, apart from notes marked *(update 2)* or *(update 3)*.
 
@@ -13,20 +13,22 @@ Built in only with `-DSTART_SWEEP_ENABLE=1` in `platformio.ini`. A normal build 
 | Item of your table | Implementation |
 |---|---|
 | Applies to | Every drive start in monopolar mode. Bipolar starts are unchanged |
-| Start frequency | `START_SWEEP_START_HZ = 650000` → 185 counts = 648.6 kHz |
+| Start frequency | `START_SWEEP_START_HZ = 600000` → 200 counts = 600 kHz (note 5). 650 kHz is built with `-DSTART_SWEEP_START_HZ=650000U` → 185 counts = 648.6 kHz |
 | End frequency | 240 counts = 500 kHz, then normal operation |
 | Sweep | Linear in period, one count at a time, `START_SWEEP_MS = 2` |
-| Pulse width | Fixed dead time, as you proposed: the gap at 500 kHz and the normal duty (24 counts at 40 %) is kept. Pulse 68 counts (36.8 %) at the start, 96 counts (40.0 %) at the end. It follows `MONO_LHRH_DUTY_PM`: with the 35 % fallback the dead time is 36 counts |
-| Half a period apart | Exact on even periods. On odd periods one gap is 25 counts and the other 24 (Q14) |
+| Pulse width | Constant gap, as note 5 requires: the gap at 500 kHz and the normal duty (24 counts at 40 %) is kept. Pulse 76 counts (38.0 %) at a 600 kHz start, 68 counts (36.8 %) at a 650 kHz start, 96 counts (40.0 %) at the end. There is no fixed-percentage option in the code. It follows `MONO_LHRH_DUTY_PM`: with the 35 % fallback the dead time is 36 counts |
+| Half a period apart | Exact on even periods. On odd periods one gap is 25 counts and the other 24 (Q14). The 600 kHz start period is even, the 650 kHz one is odd |
 | Change together at a period end | Period and edge values are written in the timer's period-end interrupt and taken over by the timer at the next period end. The handler writes only while the counter is in the first half of the period; if it comes later it postpones the step to the next interrupt and counts it in `g_sweep_late` |
 | HV command | S1 unchanged. The command ramp starts `T_DRIVE_BEFORE_HV_MS` = 20 ms after the drive, 18 ms after the sweep has ended. The build fails if that time is set shorter than the sweep |
 | Stop during a sweep | S4 unchanged: everything off in the same tick, the sweep is abandoned |
 
-How it works, in short: the timer raises its period-end interrupt on every 8th period (about every 14 µs). The handler computes where the period should be on the straight line by now and, if that is at least one count ahead, moves one count. 55 steps need 143 interrupts.
+How it works, in short: the timer raises its period-end interrupt on every 8th period (about every 14 µs). The handler computes where the period should be on the straight line by now and, if that is at least one count ahead, moves one count. From 600 kHz, 40 steps need 138 interrupts; from 650 kHz, 55 steps need 143.
 
 What it touches beyond `src/`: one interrupt entry in the FSP variant (slot 11, GPT6 period end), mirrored in `vendor/`. A normal build carries that entry too, but never enables the interrupt.
 
 For reading on the bench: the status line has `PER=` (current period in counts, 240 = 500 kHz), and over J-Link `g_sweep_starts`, `g_sweep_done` and `g_sweep_late`.
+
+**Bench note 5.** Read after the first push of the swept start. The constant gap was already what was implemented. The start frequency default is changed to 600 kHz. Your note says Martin still has to confirm 600 against the 650 kHz he named; until he does, 600 is the default and 650 is one build flag away. The oscillator range (493 to 507 kHz) needs nothing from the firmware.
 
 **Open, for T9 on the logic analyser:** whether the timer really applies period and edges at the same period end; how many steps are postponed in practice; the first period after the start. If `g_sweep_late` is not 0 after a sweep, the sweep took a little longer than 2 ms; it cannot produce a wrong pulse.
 
@@ -404,33 +406,33 @@ Rows that differ in the full-ceiling build:
 | T4/V4 | ramp 0 -> ceiling (ms) | 500 | 500 | pass |
 | T4/V4 | ramp ceiling -> 0 (ms) | 500 | 500 | pass |
 
-3. **Swept start arithmetic on the PC.** The same script checks `src/drive_wave.c`: the edges for every period from 185 to 240 counts, and the sweep stepped the way the interrupt handler steps it. 24 waveform checks, 0 failed.
+3. **Swept start arithmetic on the PC.** The same script checks `src/drive_wave.c`: the edges for every period of the sweep, and the sweep stepped the way the interrupt handler steps it. It runs twice, for a 600 kHz and for a 650 kHz start; both pass all 24 checks. The table is the 600 kHz run. 24 waveform checks, 0 failed.
 
 | ID | Check | Got | Expected | Result |
 |---|---|---:|---:|---|
-| T9 | start period (counts; 185 = 648.6 kHz) | 185 | 185 | pass |
+| T9 | start period (counts; 200 = 600 kHz, 185 = 648.6 kHz) | 200 | 200 | pass |
 | T9 | dead time kept during the sweep (counts) | 24 | 24 | pass |
 | T9 | dead time with the 35 % fallback duty (counts) | 36 | 36 | pass |
-| T9 | at 185 counts: pulse width (counts) | 68 | 68 | pass |
-| T9 | at 185 counts: RH width equals LH width | 68 | 68 | pass |
-| T9 | at 185 counts: LH-to-RH delay (counts) | 92 | 92 | pass |
-| T9 | at 185 counts: gap LH end -> RH start | 24 | 24 | pass |
-| T9 | at 185 counts: gap RH end -> LH start (odd period: one more) | 25 | 25 | pass |
+| T9 | at the start: pulse width (counts) | 76 | 76 | pass |
+| T9 | at the start: RH width equals LH width | 76 | 76 | pass |
+| T9 | at the start: LH-to-RH delay (counts) | 100 | 100 | pass |
+| T9 | at the start: gap LH end -> RH start | 24 | 24 | pass |
+| T9 | at the start: gap RH end -> LH start (odd period: one more) | 24 | 24 | pass |
 | T9 | at 240 counts: pulse width (counts) = 40.0 % | 96 | 96 | pass |
 | T9 | at 240 counts: LH-to-RH delay (counts) | 120 | 120 | pass |
 | T9 | at 240 counts: gap LH end -> RH start | 24 | 24 | pass |
 | T9 | at 240 counts: gap RH end -> LH start | 24 | 24 | pass |
-| T9 | periods 185..240 with invalid edges, unequal widths or wrong offset | 0 | 0 | pass |
+| T9 | all periods of the sweep with invalid edges, unequal widths or wrong offset | 0 | 0 | pass |
 | T9 | smallest gap between the pulses over the sweep (counts) | 24 | 24 | pass |
 | T9 | largest gap between the pulses over the sweep (counts) | 25 | 25 | pass |
 | T9 | split updates (period and edges one step apart) with invalid edges | 0 | 0 | pass |
 | T9 | smallest gap in a split update (counts) | 23 | 23 | pass |
 | T9 | sweep ends at (counts) | 240 | 240 | pass |
-| T9 | steps of one count | 55 | 55 | pass |
+| T9 | steps of one count | 40 | 40 | pass |
 | T9 | interrupts where the sweep was more than one count behind | 0 | 0 | pass |
 | T9 | largest distance from the straight line (counts) | 0 | 1 | pass |
-| T9 | sweep time (microseconds; wanted 2000 to 2020) | 2009 | 2000 | pass |
-| T9 | (information) interrupts used for the sweep | 143 | | |
+| T9 | sweep time (microseconds; wanted 2000 to 2020) | 2013 | 2000 | pass |
+| T9 | (information) interrupts used for the sweep | 138 | | |
 | D3 | 45 % at 500 kHz: edges valid | 1 | 1 | pass |
 | D3 | 45 % at 500 kHz: smallest gap (counts) | 12 | 12 | pass |
 

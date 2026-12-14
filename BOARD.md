@@ -103,12 +103,14 @@ J-Link (`PIDR 0x40040086` bit10 = P410, `PODR 0x40040040` bit7 = P207).
   - **Swept-frequency start (build switch `-DSTART_SWEEP_ENABLE=1`, default OFF;
     monopolar only).** Reason: a start at 500 kHz with the HV bus still charged
     overshoots 1.6–2× (and the bus needs ~54 s to decay); on the bench a start at
-    ~650 kHz swept down to 500 kHz does not overshoot. With the switch on, a
-    monopolar start loads period **185 counts (648.6 kHz)** and the period grows one
-    count at a time to 240 within `START_SWEEP_MS` = 2 ms. The **dead time between
-    the two pulses stays 24 counts** (the 500 kHz / 40 % value), so the pulse is 68
-    counts (36.8 %) at the start and 96 (40 %) at the end; on odd periods one gap is
-    25 counts. Period (`GTPBR`) and edges are written together in GPT6's period-end
+    600–650 kHz swept down to 500 kHz does not overshoot. With the switch on, a
+    monopolar start loads period **200 counts (600 kHz, `START_SWEEP_START_HZ`;
+    `-DSTART_SWEEP_START_HZ=650000U` gives 185 counts = 648.6 kHz)** and the period
+    grows one count at a time to 240 within `START_SWEEP_MS` = 2 ms. The **gap between
+    the two pulses stays 24 counts** (the 500 kHz / 40 % value; a bench requirement,
+    note 5 — a fixed percentage leaves only ~11 ns switching margin at 650 kHz), so
+    the pulse is 76 counts (38 %) at the start and 96 (40 %) at the end; on odd
+    periods one gap is 25 counts. Period (`GTPBR`) and edges are written together in GPT6's period-end
     interrupt (NVIC slot 11, priority 2, raised every 8th period via `GTITC`
     interrupt skipping, enabled only during a sweep) and taken over by the timer at
     the same period end. Arithmetic in `src/drive_wave.c`, PC-tested. `PER=` in the

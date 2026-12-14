@@ -6,9 +6,13 @@
  * step of a sweep on the PC. main.c writes the results to GPT6.
  *
  * Swept start (bench notes 3 and 4, Q14): a drive start with the HV bus present
- * overshoots 1.6 to 2 times at 500 kHz. Starting at about 650 kHz, where the
+ * overshoots 1.6 to 2 times at 500 kHz. Starting at 600 to 650 kHz, where the
  * tank gives little output, and sweeping down to 500 kHz within a few
  * milliseconds avoids that on the bench. Monopolar only.
+ *
+ * Bench note 5: the gap between the two pulses MUST stay constant during the
+ * sweep (measured: a fixed 40 % leaves about 11 ns switching margin at 650 kHz,
+ * a constant gap 59 to 68 ns). Do not change sweep_width() to a percentage.
  */
 #ifndef DRIVE_WAVE_H
 #define DRIVE_WAVE_H
@@ -22,8 +26,12 @@
  #define START_SWEEP_ENABLE      (0)
 #endif
 
-#define START_SWEEP_START_HZ     (650000U)  /* start frequency; the nearest whole
-                                             * timer count is used (185 = 648.6 kHz) */
+/* Start frequency; the nearest whole timer count is used. Default 600 kHz =
+ * 200 counts (bench note 5). 650 kHz (185 counts = 648.6 kHz) is the other
+ * bench-tested value: -DSTART_SWEEP_START_HZ=650000U. */
+#ifndef START_SWEEP_START_HZ
+ #define START_SWEEP_START_HZ    (600000U)
+#endif
 #define START_SWEEP_MS           (2U)       /* time from the start to the end frequency */
 
 /* The timer raises its period-end interrupt on every Nth period only (the CPU

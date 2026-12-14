@@ -652,7 +652,7 @@ static uint32_t duty_width(uint32_t duty_pm)
 
 /* ------------------------------------------------------------------------- *
  * Swept-frequency start (bench notes 3 and 4; monopolar only; build switch
- * START_SWEEP_ENABLE, default off). The drive starts at about 650 kHz and the
+ * START_SWEEP_ENABLE, default off). The drive starts at START_SWEEP_START_HZ (600 kHz) and the
  * period grows one count at a time to the normal 240 counts within
  * START_SWEEP_MS, with the dead time between the two pulses kept constant.
  *
@@ -728,7 +728,7 @@ void drive_sweep_cb(timer_callback_args_t * p_args)
  * working registers (UM figure 22.36), pins connected while the timer output is
  * still LOW, then the counter is started. The first LH pulse begins
  * PWM_BASE_OFFSET counts later and is complete; RH follows half a period on.
- * With the swept start enabled, a monopolar start loads the 650 kHz period and
+ * With the swept start enabled, a monopolar start loads the sweep's start period and
  * its edges instead and arms the sweep. */
 static void drive_start(uint32_t duty_pm, bool mode_mono)
 {
@@ -1022,7 +1022,7 @@ static void uart_boot_banner(void)
         (unsigned) (MONO_LHRH_DUTY_PM / 10U), (unsigned) (MONO_LHRH_DUTY_PM % 10U),
         (unsigned) HV_SLEW_FULL_SCALE_MS, (unsigned) T_DRIVE_BEFORE_HV_MS,
         (unsigned) T_RESTART_LOCKOUT_MS,
-        START_SWEEP_ENABLE ? "ON (mono, 650->500 kHz)" : "off");
+        START_SWEEP_ENABLE ? "ON (mono, sweep to 500 kHz)" : "off");
 
     if (n > 0)
     {

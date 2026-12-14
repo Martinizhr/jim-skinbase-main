@@ -23,8 +23,13 @@ for flag in "" "-DHV_MONO_FULL_CEILING=1"; do
   echo
 done
 
-# LH/RH waveform arithmetic, including every step of the swept start.
-"$CC" -std=c99 -Wall -Wextra -Werror -I"$REPO/src" \
-      "$REPO/src/drive_wave.c" "$REPO/test/host/test_drive_wave.c" -o "$OUT/w"
-"$OUT/w" || rc=1
+# LH/RH waveform arithmetic, including every step of the swept start, for the
+# default start frequency (600 kHz) and for the other bench-tested one (650 kHz).
+for flag in "" "-DSTART_SWEEP_START_HZ=650000U"; do
+  echo "=== swept start, ${flag:-default start frequency} ==="
+  "$CC" -std=c99 -Wall -Wextra -Werror $flag -I"$REPO/src" \
+        "$REPO/src/drive_wave.c" "$REPO/test/host/test_drive_wave.c" -o "$OUT/w"
+  "$OUT/w" || rc=1
+  echo
+done
 exit $rc

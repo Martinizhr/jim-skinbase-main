@@ -291,10 +291,12 @@ new machine. See `vendor/README.md`. The build still compiles the live
   16-bit `PODR`/`PDR` names: manual and device header describe those
   inconsistently. Strong definition in `main.c` overrides the weak FSP one.
 - **Swept-frequency start (`-DSTART_SWEEP_ENABLE=1`, default off; `drive_wave.c/.h`
-  + `drive_sweep_cb()` in `main.c`).** Changing GPT6's frequency glitch-free while
+  + `drive_sweep_cb()` in `main.c`).** Start 600 kHz = 200 counts by default
+  (`START_SWEEP_START_HZ`, overridable with `-D…=650000U`); the 24-count gap
+  between the pulses must stay constant (bench note 5, never a fixed percentage). **How it works:** Changing GPT6's frequency glitch-free while
   it runs: the period is buffered (`GTPBR`→`GTPR`) and so are the edges
   (`GTCCRC/D/E/F`); **all are taken over at the same period end**, so write them all
-  within one period. An interrupt per period is impossible (185–240 CPU cycles), so
+  within one period. An interrupt per period is impossible (200–240 CPU cycles), so
   the GPT6 overflow interrupt uses **interrupt skipping**: `GTITC = IVTC 01b | IVTT 7`
   → every 8th period (GPT6 is a GPT32E, which has `GTITC`; plain GPT32 channels
   8–12 do not). FSP only writes `GTITC` when a `p_pwm_cfg` is given, so it is

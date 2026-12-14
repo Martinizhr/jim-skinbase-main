@@ -58,18 +58,25 @@ int main(void)
            (unsigned long) START_SWEEP_IRQ_PERIODS);
     printf("| ID | Check | Got | Expected | Result |\n|---|---|---:|---:|---|\n");
 
-    EQ("T9", "start period (counts; 185 = 648.6 kHz)", start, 185);
+    /* expected values for the two bench-tested start frequencies */
+    const int  f650    = (START_SWEEP_START_HZ == 650000U);
+    const long x_start = f650 ? 185 : 200;     /* 648.6 kHz : 600 kHz          */
+    const long x_width = f650 ? 68 : 76;       /* half period - 24             */
+    const long x_delay = f650 ? 92 : 100;      /* half period, rounded down    */
+    const long x_gap2  = f650 ? 25 : 24;       /* odd period: one count more   */
+
+    EQ("T9", "start period (counts; 200 = 600 kHz, 185 = 648.6 kHz)", start, x_start);
     EQ("T9", "dead time kept during the sweep (counts)", dead, 24);
     EQ("T9", "dead time with the 35 % fallback duty (counts)", sweep_dead_counts(END_PERIOD, 84U), 36);
 
     /* the two ends of the sweep */
     drive_edges(start, sweep_width(start, dead), BASE, &e);
     (void) wave(&e, start, &w);
-    EQ("T9", "at 185 counts: pulse width (counts)", w.lh_off - w.lh_on, 68);
-    EQ("T9", "at 185 counts: RH width equals LH width", w.rh_off - w.rh_on, w.lh_off - w.lh_on);
-    EQ("T9", "at 185 counts: LH-to-RH delay (counts)", w.rh_on - w.lh_on, 92);
-    EQ("T9", "at 185 counts: gap LH end -> RH start", w.gap_lh_rh, 24);
-    EQ("T9", "at 185 counts: gap RH end -> LH start (odd period: one more)", w.gap_rh_lh, 25);
+    EQ("T9", "at the start: pulse width (counts)", w.lh_off - w.lh_on, x_width);
+    EQ("T9", "at the start: RH width equals LH width", w.rh_off - w.rh_on, w.lh_off - w.lh_on);
+    EQ("T9", "at the start: LH-to-RH delay (counts)", w.rh_on - w.lh_on, x_delay);
+    EQ("T9", "at the start: gap LH end -> RH start", w.gap_lh_rh, 24);
+    EQ("T9", "at the start: gap RH end -> LH start (odd period: one more)", w.gap_rh_lh, x_gap2);
     drive_edges(END_PERIOD, sweep_width(END_PERIOD, dead), BASE, &e);
     (void) wave(&e, END_PERIOD, &w);
     EQ("T9", "at 240 counts: pulse width (counts) = 40.0 %", w.lh_off - w.lh_on, 96);
@@ -108,7 +115,7 @@ int main(void)
                 if (s.gap_rh_lh < min_split_gap) { min_split_gap = s.gap_rh_lh; }
             }
         }
-        EQ("T9", "periods 185..240 with invalid edges, unequal widths or wrong offset", bad, 0);
+        EQ("T9", "all periods of the sweep with invalid edges, unequal widths or wrong offset", bad, 0);
         EQ("T9", "smallest gap between the pulses over the sweep (counts)", min_gap, 24);
         EQ("T9", "largest gap between the pulses over the sweep (counts)", max_gap, 25);
         EQ("T9", "split updates (period and edges one step apart) with invalid edges", bad_split, 0);
