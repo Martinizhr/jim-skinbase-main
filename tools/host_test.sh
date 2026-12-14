@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 #
-# host_test.sh — compile the treatment sequencer (src/treat_seq.c) with the PC's
-# compiler and step it through the cases of section 6 of the Rev A requirements.
+# host_test.sh — compile the hardware-free code (treatment sequencer
+# src/treat_seq.c, LH/RH waveform arithmetic src/drive_wave.c) with the PC's
+# compiler and step it through the cases of section 6 of the Rev A requirements
+# and through a swept start.
 # No board, J-Link or logic analyser needed. Runs both builds: the bring-up
 # ceiling (default) and the full ceiling (-DHV_MONO_FULL_CEILING=1).
 #
@@ -20,4 +22,9 @@ for flag in "" "-DHV_MONO_FULL_CEILING=1"; do
   "$OUT/t" || rc=1
   echo
 done
+
+# LH/RH waveform arithmetic, including every step of the swept start.
+"$CC" -std=c99 -Wall -Wextra -Werror -I"$REPO/src" \
+      "$REPO/src/drive_wave.c" "$REPO/test/host/test_drive_wave.c" -o "$OUT/w"
+"$OUT/w" || rc=1
 exit $rc

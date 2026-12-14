@@ -31,7 +31,7 @@ HV command 0 → 20 ms → HVDC (P014, HIGH=on) → HV command ramps to the Pi's
 tick**, SD shutdown 100 ms later, then a **3 s restart pause** (after every stop
 where the drive ran, and after every reset; a minimum pause, NOT a discharge
 guarantee — the bus decays with ~54 s; a press during it is discarded). All of that logic is hardware-free in **`src/treat_seq.c`** (constants in
-`treat_seq.h`), tested on the PC with **`tools/host_test.sh`**; `main.c` only reads
+`treat_seq.h`), tested on the PC with **`tools/host_test.sh`** (run it after any change to `treat_seq.c` or `drive_wave.c`); `main.c` only reads
 pins and applies outputs. **PiPWM (P104=GTIOC1B, CH11) duty is measured by GPT1
 input capture** and mapped **per mode** (PiTreatEn): **Bipolar PiPWM 50–85 % → HV
 0–2.5 V**, LH/RH per the bench curve 45 %→30 % (unchanged); **Monopolar PiPWM
@@ -290,6 +290,19 @@ new machine. See `vendor/README.md`. The build still compiles the live
   the 32-bit `PCNTR1` (bits 15..0 direction, 31..16 level). Use `PCNTR1`, not the
   16-bit `PODR`/`PDR` names: manual and device header describe those
   inconsistently. Strong definition in `main.c` overrides the weak FSP one.
+- **Swept-frequency start (`-DSTART_SWEEP_ENABLE=1`, default off; `drive_wave.c/.h`
+  + `drive_sweep_cb()` in `main.c`).** Changing GPT6's frequency glitch-free while
+  it runs: the period is buffered (`GTPBR`→`GTPR`) and so are the edges
+  (`GTCCRC/D/E/F`); **all are taken over at the same period end**, so write them all
+  within one period. An interrupt per period is impossible (185–240 CPU cycles), so
+  the GPT6 overflow interrupt uses **interrupt skipping**: `GTITC = IVTC 01b | IVTT 7`
+  → every 8th period (GPT6 is a GPT32E, which has `GTITC`; plain GPT32 channels
+  8–12 do not). FSP only writes `GTITC` when a `p_pwm_cfg` is given, so it is
+  written directly after `R_GPT_Open`. The IRQ is **NVIC slot 11** (added to
+  `common_data.c` / `vector_data.h` in the variant → `tools/sync_fsp_support.sh
+  save` was run), priority 2 (must preempt the 1 ms tick), and is NVIC-enabled only
+  while a sweep runs. The handler skips a step if `GTCNT` is already past half the
+  period. Not LA-verified (T9).
 - **Main stack is only 1 KB (`BSP_CFG_STACK_MAIN_BYTES 0x400`).** The UART text
   buffers in `main.c` are `static` for that reason; do not put large arrays on the
   stack.

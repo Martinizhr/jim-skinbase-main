@@ -69,6 +69,8 @@ BSP_DONT_REMOVE static const uint32_t g_bsp_rom_registers[] BSP_PLACE_IN_SECTION
  * the same 1 kHz ISR also polls/debounces the footswitch and mirrors Temp_OS).
  * Slots 1-4 = IIC1 (I2C ch1) RXI/TXI/TEI/ERI for the LM75BD temperature sensor.
  * Slots 5-6 = GPT1 capture A/B for measuring the PiPWM (P104 = GTIOC1B) duty.
+ * Slots 7-10 = SCI2 UART. Slot 11 = GPT6 counter overflow (LH/RH timer), used
+ * only by the swept start (START_SWEEP_ENABLE) and NVIC-enabled only during a sweep.
  */
 BSP_DONT_REMOVE const fsp_vector_t g_vector_table[BSP_ICU_VECTOR_MAX_ENTRIES] BSP_PLACE_IN_SECTION(BSP_SECTION_APPLICATION_VECTORS) =
 {
@@ -83,6 +85,7 @@ BSP_DONT_REMOVE const fsp_vector_t g_vector_table[BSP_ICU_VECTOR_MAX_ENTRIES] BS
     [8] = sci_uart_txi_isr,         /* SCI2 TXI (debug console) */
     [9] = sci_uart_tei_isr,         /* SCI2 TEI (debug console) */
     [10] = sci_uart_eri_isr,        /* SCI2 ERI (debug console) */
+    [11] = gpt_counter_overflow_isr, /* GPT6 COUNTER OVERFLOW (LH/RH swept start; enabled only during a sweep) */
 };
 
 const bsp_interrupt_event_t g_interrupt_event_link_select[BSP_ICU_VECTOR_MAX_ENTRIES] =
@@ -98,4 +101,5 @@ const bsp_interrupt_event_t g_interrupt_event_link_select[BSP_ICU_VECTOR_MAX_ENT
     [8] = BSP_PRV_IELS_ENUM(EVENT_SCI2_TXI),               /* SCI2 TXI */
     [9] = BSP_PRV_IELS_ENUM(EVENT_SCI2_TEI),               /* SCI2 TEI */
     [10] = BSP_PRV_IELS_ENUM(EVENT_SCI2_ERI),              /* SCI2 ERI */
+    [11] = BSP_PRV_IELS_ENUM(EVENT_GPT6_COUNTER_OVERFLOW), /* GPT6 COUNTER OVERFLOW */
 };

@@ -28,9 +28,11 @@
 #include "r_sci_uart.h"
 #include "vector_data.h"
 #include "treat_seq.h"
+#include "drive_wave.h"
 #include <stdio.h>
 #include <string.h>
 
+#define PWM_CLOCK_HZ          (120000000U)              /* GPT6 counts PCLKD / 1   */
 #define PWM_PERIOD_COUNTS    (240U)                    /* 120 MHz / 240 = 500 kHz */
 #define PWM_PHASE_OFFSET     (PWM_PERIOD_COUNTS / 2U)  /* 180 deg = 120 counts   */
 #define PWM_BASE_OFFSET      (4U)                      /* first LH edge, counts after period start */
@@ -71,6 +73,10 @@ static const gpt_extended_cfg_t g_pwm_ext =
     .gtior_setting.gtior = 0U,
 };
 
+#if START_SWEEP_ENABLE
+void drive_sweep_cb(timer_callback_args_t * p_args);
+#endif
+
 static const timer_cfg_t g_pwm_cfg =
 {
     .mode              = TIMER_MODE_ONE_SHOT_PULSE,
@@ -78,9 +84,17 @@ static const timer_cfg_t g_pwm_cfg =
     .duty_cycle_counts = PWM_BASE_OFFSET,    /* placeholder; edges set below */
     .source_div        = TIMER_SOURCE_DIV_1, /* PCLKD / 1 */
     .channel           = 6,
+#if START_SWEEP_ENABLE
+    /* Period-end interrupt, used only while a swept start is in progress. It must
+     * be able to interrupt the 1 ms tick (priority 12), hence priority 2. */
+    .cycle_end_ipl     = (2),
+    .cycle_end_irq     = VECTOR_NUMBER_GPT6_COUNTER_OVERFLOW,
+    .p_callback        = drive_sweep_cb,
+#else
     .cycle_end_ipl     = BSP_IRQ_DISABLED,
     .cycle_end_irq     = FSP_INVALID_VECTOR,
     .p_callback        = NULL,
+#endif
     .p_context         = NULL,
     .p_extend          = &g_pwm_ext,
 };
@@ -622,38 +636,145 @@ static bool     g_hw_drive_on = false;
 static bool     g_hw_dac_on   = false;
 static uint32_t g_hw_duty_pm  = 0U;
 
-/* Trailing-edge compare values for a duty. The pin moves one count after the
- * compare match (buffer operation), hence the -1. */
-static uint32_t lh_trailing(uint32_t duty_pm)
+volatile uint32_t g_drive_period = PWM_PERIOD_COUNTS;  /* LH/RH period now, in counts (240 = 500 kHz) */
+
+/* Pulse width in counts for a duty at the normal 500 kHz period. */
+static uint32_t duty_width(uint32_t duty_pm)
 {
     if (duty_pm > LHRH_MAX_DUTY_PM)
     {
         duty_pm = LHRH_MAX_DUTY_PM;       /* D3: the two pulses must never overlap */
     }
-    return PWM_BASE_OFFSET + PWM_DUTY_COUNTS_PM(duty_pm) - 1U;
+    return PWM_DUTY_COUNTS_PM(duty_pm);
 }
+
+#if START_SWEEP_ENABLE
+
+/* ------------------------------------------------------------------------- *
+ * Swept-frequency start (bench notes 3 and 4; monopolar only; build switch
+ * START_SWEEP_ENABLE, default off). The drive starts at about 650 kHz and the
+ * period grows one count at a time to the normal 240 counts within
+ * START_SWEEP_MS, with the dead time between the two pulses kept constant.
+ *
+ * Period (GTPBR) and edge values (GTCCRC/D/F) are all buffered and taken over by
+ * the timer at the same period end, so writing them within one period changes
+ * frequency, both widths and the half-period offset together (Q14). The writes
+ * are done in GPT6's own period-end interrupt, which the timer raises on every
+ * START_SWEEP_IRQ_PERIODS-th period only; it is enabled in the NVIC only while a
+ * sweep runs. The arithmetic is in drive_wave.c (tested on the PC).
+ * ------------------------------------------------------------------------- */
+#define SWEEP_TOTAL_COUNTS  (START_SWEEP_MS * (PWM_CLOCK_HZ / 1000U))
+
+_Static_assert(T_DRIVE_BEFORE_HV_MS >= START_SWEEP_MS, "the sweep must end before the HV ramp starts (bench note 4)");
+
+static volatile bool g_sweep_active  = false;
+static uint32_t      g_sweep_period  = PWM_PERIOD_COUNTS;   /* touched by the sweep ISR, and by  */
+static uint32_t      g_sweep_elapsed = 0U;                  /* drive_start/stop with its IRQ off */
+static uint32_t      g_sweep_dead    = 0U;
+
+volatile uint32_t g_sweep_starts = 0U;   /* swept starts begun                         */
+volatile uint32_t g_sweep_done   = 0U;   /* swept starts that reached 500 kHz          */
+volatile uint32_t g_sweep_late   = 0U;   /* steps postponed: interrupt came too late in a period */
+
+void drive_sweep_cb(timer_callback_args_t * p_args)
+{
+    (void) p_args;
+    if (!g_sweep_active)
+    {
+        return;
+    }
+
+    R_GPT0_Type * r = g_pwm_ctrl.p_reg;
+
+    g_sweep_elapsed += START_SWEEP_IRQ_PERIODS * g_sweep_period;
+    uint32_t target = sweep_period_at(g_sweep_elapsed, sweep_start_period(PWM_CLOCK_HZ),
+                                      PWM_PERIOD_COUNTS, SWEEP_TOTAL_COUNTS);
+
+    if (target > g_sweep_period)
+    {
+        /* Only write when the whole set is certain to land before this period
+         * ends; otherwise take the next interrupt. One count per step. */
+        if (r->GTCNT < (g_sweep_period / 2U))
+        {
+            drive_edges_t e;
+            uint32_t      period = g_sweep_period + 1U;
+            drive_edges(period, sweep_width(period, g_sweep_dead), PWM_BASE_OFFSET, &e);
+
+            r->GTPBR          = e.period - 1U;
+            r->GTCCR[GTCCR_C] = e.rh_lead;
+            r->GTCCR[GTCCR_D] = e.rh_trail;
+            r->GTCCR[GTCCR_F] = e.lh_trail;      /* lh_lead (GTCCRE) never changes */
+
+            g_sweep_period = period;
+            g_drive_period = period;
+        }
+        else
+        {
+            g_sweep_late++;
+        }
+    }
+
+    if (g_sweep_period >= PWM_PERIOD_COUNTS)
+    {
+        g_sweep_active = false;                  /* 500 kHz reached: normal operation */
+        NVIC_DisableIRQ(VECTOR_NUMBER_GPT6_COUNTER_OVERFLOW);
+        g_sweep_done++;
+    }
+}
+
+#endif /* START_SWEEP_ENABLE */
 
 /* S2 start: counter stopped and at 0, all four edges loaded and forced into the
  * working registers (UM figure 22.36), pins connected while the timer output is
  * still LOW, then the counter is started. The first LH pulse begins
- * PWM_BASE_OFFSET counts later and is complete; RH follows half a period on. */
-static void drive_start(uint32_t duty_pm)
+ * PWM_BASE_OFFSET counts later and is complete; RH follows half a period on.
+ * With the swept start enabled, a monopolar start loads the 650 kHz period and
+ * its edges instead and arms the sweep. */
+static void drive_start(uint32_t duty_pm, bool mode_mono)
 {
-    R_GPT0_Type * r     = g_pwm_ctrl.p_reg;
-    uint32_t      lead  = PWM_BASE_OFFSET - 1U;
-    uint32_t      trail = lh_trailing(duty_pm);
+    R_GPT0_Type * r = g_pwm_ctrl.p_reg;
+    drive_edges_t e;
+
+    drive_edges(PWM_PERIOD_COUNTS, duty_width(duty_pm), PWM_BASE_OFFSET, &e);
 
     R_GPT_Stop(&g_pwm_ctrl);
     R_GPT_Reset(&g_pwm_ctrl);                              /* GTCNT = 0 */
 
-    r->GTCCR[GTCCR_E] = lead;                              /* LH [lead, trail]            */
-    r->GTCCR[GTCCR_F] = trail;
-    r->GTCCR[GTCCR_C] = lead  + PWM_PHASE_OFFSET;          /* RH the same, 180 deg later  */
-    r->GTCCR[GTCCR_D] = trail + PWM_PHASE_OFFSET;
+#if START_SWEEP_ENABLE
+    bool sweep = mode_mono;
+    if (sweep)
+    {
+        g_sweep_dead    = sweep_dead_counts(PWM_PERIOD_COUNTS, duty_width(duty_pm));
+        g_sweep_period  = sweep_start_period(PWM_CLOCK_HZ);
+        g_sweep_elapsed = 0U;
+        drive_edges(g_sweep_period, sweep_width(g_sweep_period, g_sweep_dead), PWM_BASE_OFFSET, &e);
+    }
+    r->GTPR  = e.period - 1U;                              /* period and its buffer, timer stopped */
+    r->GTPBR = e.period - 1U;
+#else
+    (void) mode_mono;
+#endif
+    g_drive_period = e.period;
+
+    r->GTCCR[GTCCR_E] = e.lh_lead;                         /* LH [lead, trail]            */
+    r->GTCCR[GTCCR_F] = e.lh_trail;
+    r->GTCCR[GTCCR_C] = e.rh_lead;                         /* RH the same, 180 deg later  */
+    r->GTCCR[GTCCR_D] = e.rh_trail;
     r->GTBER |= R_GPT0_GTBER_CCRSWT_Msk;                   /* forced buffer transfer      */
 
     R_IOPORT_PinCfg(&g_ioport_ctrl, BSP_IO_PORT_04_PIN_01, SIG_CFG_GPT_AB);  /* P401 LH */
     R_IOPORT_PinCfg(&g_ioport_ctrl, BSP_IO_PORT_04_PIN_00, SIG_CFG_GPT_AB);  /* P400 RH */
+
+#if START_SWEEP_ENABLE
+    if (sweep)
+    {
+        g_sweep_active = true;
+        g_sweep_starts++;
+        R_BSP_IrqStatusClear(VECTOR_NUMBER_GPT6_COUNTER_OVERFLOW);
+        NVIC_ClearPendingIRQ(VECTOR_NUMBER_GPT6_COUNTER_OVERFLOW);
+        NVIC_EnableIRQ(VECTOR_NUMBER_GPT6_COUNTER_OVERFLOW);
+    }
+#endif
 
     R_GPT_Start(&g_pwm_ctrl);
 
@@ -661,27 +782,41 @@ static void drive_start(uint32_t duty_pm)
     g_hw_drive_on = true;
 }
 
-/* S4 stop: pins to plain LOW first (immediate), then the counter is stopped. */
+/* S4 stop: pins to plain LOW first (immediate), then the counter is stopped. A
+ * sweep in progress is abandoned. */
 static void drive_stop(void)
 {
+#if START_SWEEP_ENABLE
+    NVIC_DisableIRQ(VECTOR_NUMBER_GPT6_COUNTER_OVERFLOW);
+    g_sweep_active = false;
+#endif
     R_IOPORT_PinCfg(&g_ioport_ctrl, BSP_IO_PORT_04_PIN_00, SIG_CFG_LOW_AB);
     R_IOPORT_PinCfg(&g_ioport_ctrl, BSP_IO_PORT_04_PIN_01, SIG_CFG_LOW_AB);
     R_GPT_Stop(&g_pwm_ctrl);
     g_hw_drive_on = false;
 }
 
-/* S2 duty change while running (bipolar only; the monopolar duty is constant). */
+/* S2 duty change while running (bipolar only; the monopolar duty is constant,
+ * and the swept start is monopolar only, so the two never meet). */
 static void drive_set_duty(uint32_t duty_pm)
 {
-    R_GPT0_Type * r     = g_pwm_ctrl.p_reg;
-    uint32_t      trail = lh_trailing(duty_pm);
+    R_GPT0_Type * r = g_pwm_ctrl.p_reg;
+    drive_edges_t e;
+
+#if START_SWEEP_ENABLE
+    if (g_sweep_active)
+    {
+        return;                                            /* the sweep owns the registers */
+    }
+#endif
+    drive_edges(PWM_PERIOD_COUNTS, duty_width(duty_pm), PWM_BASE_OFFSET, &e);
 
     for (uint32_t guard = 0U; (r->GTCNT >= PWM_SYNC_WINDOW_COUNTS) && (guard < PWM_SYNC_WAIT_LIMIT); guard++)
     {
         /* wait for the start of a period */
     }
-    r->GTCCR[GTCCR_F] = trail;
-    r->GTCCR[GTCCR_D] = trail + PWM_PHASE_OFFSET;
+    r->GTCCR[GTCCR_F] = e.lh_trail;
+    r->GTCCR[GTCCR_D] = e.rh_trail;
 
     g_hw_duty_pm = duty_pm;
 }
@@ -745,7 +880,7 @@ static void outputs_apply(const seq_out_t * o)
 
     if (o->drive_on && (!g_hw_drive_on))
     {
-        drive_start(o->lhrh_duty_pm);
+        drive_start(o->lhrh_duty_pm, o->mode_mono);
     }
     else if (o->drive_on && (o->lhrh_duty_pm != g_hw_duty_pm))
     {
@@ -849,7 +984,7 @@ static void uart_status_line(void)
 
     int n = snprintf(buf, sizeof(buf),
         "PiEN=%u FS=%u PERMIT=%u ARM=%u SEQ=%s STOP=%s LOCK=%lums SD=%u HVDC=%u drv=%u mode=%s | "
-        "PiPWM=%lu.%lu%% CEIL=%lumV HVt=%lumV HV=%lumV DAC=%lu.%lu%% LH/RH=%lu.%lu%% RLY=%u | "
+        "PiPWM=%lu.%lu%% CEIL=%lumV HVt=%lumV HV=%lumV DAC=%lu.%lu%% LH/RH=%lu.%lu%% PER=%lu RLY=%u | "
         "T=%d.%dC SND=%u OS=%u\r\n",
         (unsigned) g_pien, (unsigned) g_fs_state,
         (unsigned) g_treatment_permit, (unsigned) g_armed,
@@ -861,6 +996,7 @@ static void uart_status_line(void)
         (unsigned long) g_hv_ceiling_mv, (unsigned long) g_hv_target_mv, (unsigned long) g_hv_mv,
         (unsigned long) (dp / 10U), (unsigned long) (dp % 10U),
         (unsigned long) (lp / 10U), (unsigned long) (lp % 10U),
+        (unsigned long) g_drive_period,
         (unsigned) g_rly,
         ti, tf,
         (unsigned) g_sounder, (unsigned) g_temp_os_in);
@@ -874,17 +1010,19 @@ static void uart_status_line(void)
 /* Boot banner: which HV ceiling this build has (V3) and the sequence constants. */
 static void uart_boot_banner(void)
 {
-    static char buf[256];   /* static: the main stack is only 1 KB */
+    static char buf[320];   /* static: the main stack is only 1 KB */
     int n = snprintf(buf, sizeof(buf),
         "\r\nRA6T1 debug console (SCI2 @ 115200) up\r\n"
         "Rev A sequence: monopolar HV ceiling %lumV (%s), bipolar %lumV, "
-        "mono duty %u.%u%%, slew %ums full scale, drive-before-HV %ums, lockout %ums\r\n",
+        "mono duty %u.%u%%, slew %ums full scale, drive-before-HV %ums, pause %ums, "
+        "swept start %s\r\n",
         (unsigned long) MONOPOLAR_HV_ACTIVE_MAX_MV,
         HV_MONO_FULL_CEILING ? "FULL" : "BRING-UP",
         (unsigned long) BIPOLAR_HV_MAX_MV,
         (unsigned) (MONO_LHRH_DUTY_PM / 10U), (unsigned) (MONO_LHRH_DUTY_PM % 10U),
         (unsigned) HV_SLEW_FULL_SCALE_MS, (unsigned) T_DRIVE_BEFORE_HV_MS,
-        (unsigned) T_RESTART_LOCKOUT_MS);
+        (unsigned) T_RESTART_LOCKOUT_MS,
+        START_SWEEP_ENABLE ? "ON (mono, 650->500 kHz)" : "off");
 
     if (n > 0)
     {
@@ -931,6 +1069,14 @@ int main(void)
     /* LH/RH timer: configured, NOT started. drive_start() starts it for each
      * treatment and drive_stop() stops it again. */
     R_GPT_Open(&g_pwm_ctrl, &g_pwm_cfg);
+#if START_SWEEP_ENABLE
+    /* Swept start: the period-end interrupt stays off in the NVIC except during a
+     * sweep, and the timer raises it on every 8th period only (interrupt skipping:
+     * GTITC.IVTC = 01b counts overflows, IVTT = number of periods skipped). */
+    NVIC_DisableIRQ(VECTOR_NUMBER_GPT6_COUNTER_OVERFLOW);
+    g_pwm_ctrl.p_reg->GTITC = (1UL << R_GPT0_GTITC_IVTC_Pos)
+                              | ((START_SWEEP_IRQ_PERIODS - 1UL) << R_GPT0_GTITC_IVTT_Pos);
+#endif
 
     /* Footswitch debounce baseline must be set before the 1 kHz ISR starts. */
     footswitch_init();

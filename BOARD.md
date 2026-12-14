@@ -100,6 +100,22 @@ J-Link (`PIDR 0x40040086` bit10 = P410, `PODR 0x40040040` bit7 = P207).
     is **LOW** (UM fig. 22.35). A duty change while running (Bipolar only) is
     written in the first half of a period so both outputs change at the same
     period end. **Unverified on hardware.**
+  - **Swept-frequency start (build switch `-DSTART_SWEEP_ENABLE=1`, default OFF;
+    monopolar only).** Reason: a start at 500 kHz with the HV bus still charged
+    overshoots 1.6–2× (and the bus needs ~54 s to decay); on the bench a start at
+    ~650 kHz swept down to 500 kHz does not overshoot. With the switch on, a
+    monopolar start loads period **185 counts (648.6 kHz)** and the period grows one
+    count at a time to 240 within `START_SWEEP_MS` = 2 ms. The **dead time between
+    the two pulses stays 24 counts** (the 500 kHz / 40 % value), so the pulse is 68
+    counts (36.8 %) at the start and 96 (40 %) at the end; on odd periods one gap is
+    25 counts. Period (`GTPBR`) and edges are written together in GPT6's period-end
+    interrupt (NVIC slot 11, priority 2, raised every 8th period via `GTITC`
+    interrupt skipping, enabled only during a sweep) and taken over by the timer at
+    the same period end. Arithmetic in `src/drive_wave.c`, PC-tested. `PER=` in the
+    status line / `g_drive_period` = current period; `g_sweep_starts`, `g_sweep_done`,
+    `g_sweep_late` (steps postponed because the interrupt came late) for J-Link.
+    The HV ramp starts 20 ms after the drive, well after the sweep. Bipolar starts
+    are unchanged. **Unverified on hardware (check T9).**
 - **PWM-to-DC / PWM DAC (GPT channel 11 → P500)** — 1 kHz saw-wave PWM through an
   RC low-pass = the **HV-PSU control voltage / HV command** (DAC 100 % duty =
   `HV_PSU_FULL_MV` = 5 V, an assumption — the filter and the real voltage were never
@@ -266,7 +282,7 @@ J-Link (`PIDR 0x40040086` bit10 = P410, `PODR 0x40040040` bit7 = P207).
   serial terminal — no debugger needed. TX-only in practice (RX wired, unused).
   Line: `PiEN FS PERMIT ARM SEQ STOP LOCK SD HVDC drv mode | PiPWM% CEIL HVt HV DAC%
   LH/RH% RLY | T SND OS` — `SEQ` = sequencer state (`OFF LOCKOUT SD_SETTLE DRIVE RUN
-  STOP_SD`), `STOP` = reason of the last stop, `LOCK` = restart-pause ms left, `CEIL` = active
+  STOP_SD`), `STOP` = reason of the last stop, `PER` = LH/RH period in counts (240 = 500 kHz), `LOCK` = restart-pause ms left, `CEIL` = active
   HV ceiling, `HVt` = HV target from the Pi, `HV` = applied (slew-limited) HV command.
   A boot banner prints the ceiling (`BRING-UP`/`FULL`) and the sequence constants.
   Integer-formatted (no float printf). Read it via the RS-232 / USB-serial adapter:

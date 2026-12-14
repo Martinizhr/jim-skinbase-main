@@ -6,7 +6,7 @@
         #endif
 /* Number of interrupts allocated */
 #ifndef VECTOR_DATA_IRQ_COUNT
-#define VECTOR_DATA_IRQ_COUNT    (11)
+#define VECTOR_DATA_IRQ_COUNT    (12)
 #endif
 /* ISR prototypes */
 void gpt_counter_overflow_isr(void);
@@ -44,6 +44,8 @@ void sci_uart_eri_isr(void);
 #define SCI2_TEI_IRQn                        ((IRQn_Type) 9) /* SCI2 TEI (debug console) */
 #define VECTOR_NUMBER_SCI2_ERI               ((IRQn_Type) 10) /* SCI2 ERI (debug console) */
 #define SCI2_ERI_IRQn                        ((IRQn_Type) 10) /* SCI2 ERI (debug console) */
+#define VECTOR_NUMBER_GPT6_COUNTER_OVERFLOW  ((IRQn_Type) 11) /* GPT6 COUNTER OVERFLOW (LH/RH swept start) */
+#define GPT6_COUNTER_OVERFLOW_IRQn           ((IRQn_Type) 11) /* GPT6 COUNTER OVERFLOW (LH/RH swept start) */
 #ifdef __cplusplus
         }
         #endif
