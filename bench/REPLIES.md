@@ -115,3 +115,7 @@ At 10 V bus the switching margin was measured against frequency. With a fixed 40
 - **Start frequency default: 600 kHz (200 counts)**, as a named constant; 650 kHz (185 counts) remains a settable value. **Confirmed by Martin on 14 December.**
 - For information: 493 to 507 kHz, the datasheet range of the internal oscillator, changes the output by about ±7 % and does not change the switching margin. No action.
 
+## Bench note 6, 15 December 2026, 00:05: swept start confirmed on the bench
+
+Measured with the generator, bus present each time: a start at 600 kHz peaks at 0.53 to 0.76 of the normal 500 kHz amplitude and a sweep down to 500 kHz in 1 to 2 ms does not overshoot, at all three loads (electrodes touching, apart, leads off) at 10 V and touching at 30 V. The specification in notes 4 and 5 stands unchanged: 600 kHz start, constant gap of 24 counts, `START_SWEEP_MS` default 2. What the bench could not test and the logic analyser must show: the start and the sweep as one event, and the stepped sweep of the timer.
+
