@@ -2,7 +2,7 @@
 
 Reply to `bench/FIRMWARE_REQUIREMENTS_RevA.md`, **revision 2** (commit `c4be582` on `origin/bench`), written 14 December 2026 by the firmware-side assistant. Baseline `3ad40f1`, branch `rev-a-transformer`.
 
-**Status (update 6, 15 December 2026): first flash, on a board powered with 3.3 V only (no mains, no HV).** The firmware runs and the idle and reset levels are measured, see "First hardware results" under Verification. **P500 is high while the processor is held in reset.** No treatment has been started yet, so T1 to T9 are still open. Bench note 6 is read; it needs no change.
+**Status (update 7, 15 December 2026): first treatments on a board powered with 3.3 V only (no mains, no 12 V, no HV). T1 and T2 pass on the oscilloscope: first pulse complete and positive on 11 of 11 starts, LH and RH equal, half a period apart, never both high.** See "First hardware results" under Verification. Two things for you: **P500 is high while the processor is held in reset**, and **Pi PWM at exactly 100 % is read as "no signal" and stops the treatment**. The sequence times, bipolar mode and the swept start are not measured yet.
 
 Read in this order: "Swept start" (new), "Response to bench notes 2 and 4", "Response to bench reply 1", then "What is implemented" and "Verification". The answers Q1 to Q13 and objections O1 to O12 are as first written, apart from notes marked *(update 2)* or *(update 3)*.
 
@@ -460,7 +460,55 @@ Notes for the bench side:
 - The scope channel on the HV command reads the node after the analogue stage, which has no supply in this setup; it shows nothing useful until the board has 5 V and 12 V.
 - RH idles at 0.1 to 0.3 V on the scope, LH at 0.03 V. Both are a logic low; the difference is unexplained.
 
-**T1 to T9 are still open.** A treatment could not be started: PiEN is low, no Pi PWM arrives, and the footswitch input is not driven. The logic analyser's two generator outputs are not connected to those inputs at present.
+#### Treatments on 3.3 V only (later the same night)
+
+Stimulus: PiEN tied to 3.3 V; the logic analyser's two generator outputs drive the footswitch input (P410) and Pi PWM (P104, 1 kHz). Because the analyser cannot capture while it generates, **LH and RH were measured with the oscilloscope at 250 MS/s** (4 ns per sample, 8 bit, threshold 1.6 V), not with the logic analyser. Mode monopolar, 40 %, bring-up ceiling, no swept start. No 12 V, so the gate drivers and the HV supply are unpowered: these are the processor's outputs only.
+
+**T1, first pulses of a start: pass on 11 of 11 starts** (`T1_start_250MSps.csv`, `T1_start_01.csv` to `_10.csv`).
+
+| Quantity | Measured over the 11 starts | Intended |
+|---|---:|---:|
+| LH and RH before the first edge (8.2 µs visible) | 0.03 V, no edge | low |
+| First LH pulse width | 798 to 800 ns | 800 ns |
+| First LH rise to first RH rise | 995 to 999 ns | 1000 ns |
+| First RH pulse width | 797 to 800 ns | 800 ns |
+| Samples with LH and RH both high | 0 | 0 |
+
+The first pulse is positive and complete. The polarity risk of the new start recipe (stop level low, forced buffer transfer) did not materialise.
+
+**T2, running drive: pass** (`T2_running_250MSps.csv`, 8 periods).
+
+| Quantity | Measured | Intended |
+|---|---:|---:|
+| LH width / RH width | 798.9 ns / 799.0 ns | 800 ns |
+| Period | 1997.8 ns (500.6 kHz) | 2000 ns |
+| LH rise to RH rise | 996.4 ns | 1000 ns |
+| Gap LH end to RH start / RH end to LH start | 197.4 ns / 202.4 ns | 200 ns |
+| Samples with both high | 0 of 4096 | 0 |
+| High level LH / RH | 3.39 V / 3.17 V | |
+
+The 0.1 % offset in all times is the internal oscillator. The 5 ns difference between the two gaps is constant; whether it is in the processor or in the two probes is not determined.
+
+**Behaviour, read from the firmware's state over J-Link** (not timed; each line is a reading about a second after the action):
+
+| Action | Result |
+|---|---|
+| Press with PiEN high and Pi PWM 75 % | RUN, SD = run, HVDC on, command at target 0.35 V, PWM-DAC 7.0 % |
+| Pi PWM changed while running: 99 %, 50 %, 60 % | Target and applied 0.69 V (13.7 %), 0.00 V (0 %), 0.14 V (2.8 %); the drive keeps running at 50 % |
+| Release | Stop reason "footswitch", all off, 3 s pause counting down |
+| Pi PWM removed while running | Stop reason "PiPWM", all off, pause |
+| Pi PWM back, footswitch still held, pause over | No start (needs a fresh press) |
+| Released 0.5 s and pressed again inside the pause, held beyond it | No start |
+| Released and pressed after the pause | Start |
+
+**Finding for the bench side: Pi PWM at exactly 100 % stops the treatment.** A constant high level has no edges, so the firmware sees "no Pi PWM" after 50 ms and stops with reason "PiPWM". 99 % works and gives 0.69 V. T8 as written ("Pi PWM 100 % gives 14 % PWM-DAC duty") therefore cannot pass if the Pi's 100 % is a constant level. What does the Pi send at full intensity: a constant high, or a PWM that stays just below 100 %? If it is a constant high, the firmware needs a rule for it (for example: line constantly high for more than 50 ms counts as 100 %), and that rule weakens the "signal lost" detection, so it is your decision. Nothing is changed.
+
+**Not measured in this session:**
+- The times of S1 and S4 (100 ms, 20 ms, the ramp, "everything off in one tick"): they need the logic analyser capturing while something else generates Pi PWM, or the Pi itself.
+- SD (P102) and HVDC (P014) as pins: not on any instrument; their state above is the firmware's own.
+- The HV command as a voltage: the analogue stage has no supply.
+- Bipolar mode and the mode change (PiTreatEn is not driven), PiEN removal (tied high), the fault input, T9 (swept start; needs the other build).
+- One electrical observation: pressing the real footswitch by hand put a spike of several volts, shorter than a microsecond, on all four oscilloscope channels at once, and once all three USB instruments dropped off the computer at the moment of a press. With the electronic press there is no spike. Not investigated.
 
 ### Not done, and why
 

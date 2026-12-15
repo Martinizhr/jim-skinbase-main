@@ -201,3 +201,21 @@ The user must be in the `plugdev` group (`id` to check).
 | `MCU firmware upload failed` | Firmware blobs missing — ensure `~/.local/share/sigrok-firmware/kingst-la-01a2.fw` and the matching bitstreams exist (re-run the extraction). |
 | Only `demo` device shows in `--scan` | Device not detected: check `lsusb` for `77a1:01a2`, the USB cable, and the two issues above. |
 | All-zero / static capture | The probed line may simply be idle. Capture a longer window and count highs/lows (see above), and verify the probe + ground clip are connected. |
+
+## Both generator outputs at once: `la_pwm`
+
+`sigrok-cli` resets the other output every time it sets one, so it cannot hold a
+Pi PWM on `PWM2` while moving the footswitch on `PWM1`. `tools/la_pwm.c` (build
+once with `tools/la_pwm_build.sh`, result `~/sr/bin/la_pwm`) sets both in one
+process and can run a timed sequence:
+
+```sh
+la_pwm 2=1000:75 1=1000:100                      # Pi PWM 1 kHz 75 %, footswitch released
+la_pwm 2=1000:75 1=1000:100 wait=300 1=off wait=4000 1=1000:100   # press for 4 s
+```
+
+`N=FREQ:DUTY` enables output N, `N=off` disables it (the pin then sits LOW =
+footswitch pressed), `wait=MS` pauses. Give the full state of both outputs at the
+start of every call: opening the device resets them. Changing the Pi PWM duty
+without an interruption is only possible inside one call. A duty of 100 is a
+constant high, which the firmware reads as "no Pi PWM".

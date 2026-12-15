@@ -198,6 +198,19 @@ def cmd_capture(args):
     scope = Scope()
     with scope.transport:
         rate, data, clipped = take(scope, args, True)
+        # A contact spike (footswitch, relay) can fire the trigger. With --min-high
+        # such captures are thrown away and the scope is re-armed at once (~30 ms).
+        skipped = 0
+        while args.min_high > 0:
+            trig = data[args.trigger - 1]
+            if sum(v > args.level for v in trig) / len(trig) >= args.min_high:
+                break
+            skipped += 1
+            print(f"{datetime.datetime.now():%H:%M:%S.%f} discarded a spike capture "
+                  f"(max {max(trig):.1f} V), re-arming", file=sys.stderr, flush=True)
+            rate, data, clipped = take(scope, args, False)
+        if skipped:
+            print(f"note: {skipped} capture(s) discarded (trigger fired on a spike)")
     stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
     print(f"sample rate {eng(rate, 'S/s')}, window {eng(SAMPLES / rate, 's')}, "
           f"trigger CH{args.trigger} {args.slope} at {args.level:g} V"
@@ -265,6 +278,9 @@ def main():
         s.add_argument("--auto", action="store_true", help="capture even without a trigger")
         s.add_argument("--timeout", type=float, default=10.0, help="seconds to wait for a trigger")
         if name == "capture":
+            s.add_argument("--min-high", type=float, default=0.0,
+                           help="discard captures where the trigger channel is above the level "
+                                "for less than this fraction of the window, and re-arm")
             s.add_argument("--csv")
             s.add_argument("--png")
             s.add_argument("--no-png", action="store_true")
