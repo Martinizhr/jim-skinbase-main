@@ -6,8 +6,9 @@ Instruments: Hantek 6074BC scope (x10 probes), Kingst LA1016, J-Link.
 
 ## Findings that need someone's attention
 
-1. **HV command is not zero at mains power-on.** 0.28 V for about 0.35 s, then a spike
-   to 2.26 V (above 1 V for 8.8 ms). Hardware (pull-up on P500), not fixable in
+1. **HV command is not zero at mains power-on, nor at power-off.** On: 0.28 V for about
+   0.35 s, then a spike to 2.26 V (above 1 V for 8.8 ms), the same in 4 of 4 cycles.
+   Off: 0.38 V for about 0.29 s. Hardware (pull-up on P500), not fixable in
    firmware. Data for a simulation or a test setup:
    `2026-12-15_mains/hv_command_power_on.csv`, picture `poweron.png`.
    Not measured: what the HV bus does in response, and the level of HVDC (P014) then.
@@ -46,7 +47,9 @@ during the pause discarded, fresh press needed after every stop, Pi PWM 60/75/99
 | File | Measurement | Result |
 |---|---|---|
 | `poweron.png`, `power_0127*.csv` | scope 12.5 kS/s, mains switched on | HV command 0.28 V plateau then 2.26 V spike; charger output overshoots to 4.9 V, then 4.05 V; LH/RH quiet |
-| `poweroff.png`, `power_0126*.csv` | scope, mains switched off | HV command stays 0 V; charger output falls to 1.3 V in 0.3 s |
+| `poweroff.png`, `power_0126*.csv` | scope, mains switched off (first cycle) | charger output falls to 1.3 V in 0.3 s. This recording looked 4 s too late for the HV command; see the next row |
+| `cycle2_*.csv`, `cycle3_poweron.csv`, `cycle4_*.csv`, `power_cycle2.png` | scope 5 kS/s, three more off/on cycles | **power-on: 0.28 V plateau then 2.26 / 2.26 / 2.29 V spike, above 1 V for 8.8–9.0 ms, every time. Power-off: HV command rises to 0.38 V for about 0.29 s at the moment of switching off**, about 4 s before the charger output collapses. One 0.2 ms sample of 1.3 V on LH and 1.0 V on RH at one switch-on, not resolved |
+| `four_power_cycles_la_100kHz_300s.raw.gz` | analyser 100 kHz, 300 s, the same cycles | P500 pin high 4.6 ms at each power-on and 172 ms at each power-off, identical in all four cycles |
 | `power_cycle_la_100kHz_18s5.raw.gz` | analyser 100 kHz, 18.5 s around the same power cycle (P500 pin, LED, PiEN, Pi_Footswitch) | P500 pin high 4.6 ms at power-on (this is the 2.26 V spike after the filter) and 172 ms at power-off (no command voltage results then); first LED edge 37 ms after the pin goes low |
 | `start_ramp_99pct.csv` | scope, HV command voltage at a start, Pi PWM 99 %, RF board absent | 0.053 V → 0.718 V; 5 % at 29 ms, 50 % at 61 ms, 95 % at 92 ms after the first LH pulse (firmware ramp ends at 91 ms); ripple 0.06 V peak to peak at 1 kHz |
 | `stop_99pct.csv` | scope, HV command voltage at a stop | 50 % 5 ms, 10 % 10 ms, 2 % 14 ms after the last LH pulse |

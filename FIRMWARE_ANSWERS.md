@@ -591,7 +591,9 @@ This is the reset-state level of P500 (pull-up, seen on the pin in the 3.3 V tes
 Other observations at power-on and power-off:
 - LH and RH: no pulse, no edge other than the supply coming up.
 - Charger output without a cell: overshoots to 4.9 V for about 20 ms when it starts, then 4.05 V. At power-off it falls to 1.3 V within 0.3 s and decays slowly from there.
-- Power-off: the HV command stays at 0 V.
+- **Power-off (corrected after three more cycles): the HV command rises to 0.38 V for about 0.29 s at the moment of switching off.** The processor pin is high for 172 ms then (processor already in reset, analogue supplies still up for about 4 s). The first recording missed it.
+- **Repeatability, 4 power cycles:** spike at power-on 2.26, 2.26, 2.29 V (one cut off by the capture), above 1 V for 8.8 to 9.0 ms; pin high 4.6 ms at every power-on and 172 ms at every power-off.
+- One switch-on showed a single 0.2 ms sample of 1.3 V on LH and 1.0 V on RH. Too short to resolve at this sample rate; needs a faster capture triggered on the supply.
 
 ### HV command as a voltage, on mains without the RF board (15 December 2026)
 
