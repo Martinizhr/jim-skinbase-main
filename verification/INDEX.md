@@ -31,10 +31,10 @@ Stimulus: PiEN tied high, analyser PWM1 = footswitch, PWM2 = Pi PWM 1 kHz.
 | File | Measurement | Result |
 |---|---|---|
 | `reset_la_5MHz.sr`, `reset_scope.*` | outputs through a processor reset | P500 high during reset; LH/RH stay low |
-| `T1_start_250MSps.*`, `T1_start_01..10.csv` | scope 250 MS/s, first pulses of 11 starts | pass: first pulse positive, 798–801 ns, RH 996–999 ns later, never both high |
+| `T1_start_250MSps.*`, `T1_start_01.csv` … `T1_start_10.csv` | scope 250 MS/s, first pulses of 11 starts | pass: first pulse positive, 798–801 ns, RH 996–999 ns later, never both high |
 | `T2_running_250MSps.*` | scope, running drive | pass: 799 ns / 799 ns, 500.6 kHz, 996 ns apart, gaps 197 / 202 ns |
 | `S1_S4_sequence_2MHz.raw.gz` | analyser 2 MHz, one start and stop | pass: 99.96 ms to first pulse; command ramp +2 µs PWM per ms from zero; all off within 13 µs at stop |
-| `T9_sweep_250M/25M/2.5M/1.25M/500k.csv` | scope, swept start at five time scales | starts at 600 kHz, follows the line to 500 kHz |
+| `T9_sweep_250M.csv`, `T9_sweep_25M.csv`, `T9_sweep_2.5M.csv`, `T9_sweep_1.25M.csv`, `T9_sweep_500k.csv` | scope, swept start at five time scales | starts at 600 kHz, follows the line to 500 kHz |
 | `T9_after_sweep_running_250M.csv` | scope, drive after a sweep | same as the base build |
 | `T9_sweep_whole_100MHz.raw.gz` | analyser 100 MHz, one whole sweep, 22142 periods | pass: gap 190–210 ns throughout, no overlap, 500 kHz at 2.03 ms |
 
@@ -63,6 +63,12 @@ during the pause discarded, fresh press needed after every stop, Pi PWM 60/75/99
 - Analyser `.raw.gz`: gunzip, then one little-endian 16-bit word per sample, bit n =
   CHn (CH0 P500, CH1 LED, CH9 PiEN, CH11 Pi PWM, CH13 Pi_Footswitch, CH14/CH15 the
   LH/RH pair). `.sr` is a sigrok session file.
+
+## How the numbers were obtained
+
+Capture: `tools/scope.py` (scope), `la_pwm` from `tools/la_pwm.c` (analyser and
+stimulus). Analysis: `tools/analysis/` (one script per kind of file, table in its
+README). Setup of each session: the `README.md` in each dated folder.
 
 ## Not measured yet
 
