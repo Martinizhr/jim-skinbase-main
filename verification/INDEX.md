@@ -1,0 +1,63 @@
+# Measurements: where they are and what they showed
+
+Index only. Numbers and method are in `FIRMWARE_ANSWERS.md`, section "Verification".
+Firmware: branch `rev-a-transformer`. Monopolar only; bipolar not tested.
+Instruments: Hantek 6074BC scope (x10 probes), Kingst LA1016, J-Link.
+
+## Findings that need someone's attention
+
+1. **HV command is not zero at mains power-on.** 0.28 V for about 0.35 s, then a spike
+   to 2.26 V (above 1 V for 8.8 ms). Hardware (pull-up on P500), not fixable in
+   firmware. Data for a simulation or a test setup:
+   `2026-12-15_mains/hv_command_power_on.csv`, picture `poweron.png`.
+   Not measured: what the HV bus does in response, and the level of HVDC (P014) then.
+2. **P500 is high whenever the processor is held in reset** (77 ms in the test, set by
+   the debugger). Same cause as 1. `2026-12-15_3v3-only/reset_la_5MHz.sr`.
+3. **Swept start: first version never swept** (stayed at 600 kHz). Fixed in `d695e76`.
+   The PC test cannot find this kind of fault (interrupt arrival time).
+4. **Pi PWM at exactly 100 % is read as "signal lost".** The production Pi sends 99.0 %
+   at full intensity (July data in `BOARD.md`), so no change made.
+5. **LH/RH labels differ between scope and analyser** (which one pulses first). One of
+   them is wired the other way round. Not settled.
+6. **This J-Link powers the board** through its 3.3 V reference pin.
+7. Pressing the real footswitch by hand put a spike of several volts (< 1 µs) on all
+   scope channels. USB instruments dropped off the PC twice. Not investigated.
+
+## `2026-12-15_3v3-only/` — board fed with 3.3 V only (no 5 V, 12 V, HV)
+
+Stimulus: PiEN tied high, analyser PWM1 = footswitch, PWM2 = Pi PWM 1 kHz.
+
+| File | Measurement | Result |
+|---|---|---|
+| `reset_la_5MHz.sr`, `reset_scope.*` | outputs through a processor reset | P500 high during reset; LH/RH stay low |
+| `T1_start_250MSps.*`, `T1_start_01..10.csv` | scope 250 MS/s, first pulses of 11 starts | pass: first pulse positive, 798–801 ns, RH 996–999 ns later, never both high |
+| `T2_running_250MSps.*` | scope, running drive | pass: 799 ns / 799 ns, 500.6 kHz, 996 ns apart, gaps 197 / 202 ns |
+| `S1_S4_sequence_2MHz.raw.gz` | analyser 2 MHz, one start and stop | pass: 99.96 ms to first pulse; command ramp +2 µs PWM per ms from zero; all off within 13 µs at stop |
+| `T9_sweep_250M/25M/2.5M/1.25M/500k.csv` | scope, swept start at five time scales | starts at 600 kHz, follows the line to 500 kHz |
+| `T9_after_sweep_running_250M.csv` | scope, drive after a sweep | same as the base build |
+| `T9_sweep_whole_100MHz.raw.gz` | analyser 100 MHz, one whole sweep, 22142 periods | pass: gap 190–210 ns throughout, no overlap, 500 kHz at 2.03 ms |
+
+Behaviour read from the firmware state (no file): start, stop reasons, 3 s pause, press
+during the pause discarded, fresh press needed after every stop, Pi PWM 60/75/99 % →
+0.14/0.35/0.69 V. All as specified.
+
+## `2026-12-15_mains/` — board on mains, J-Link removed, RF board not connected
+
+| File | Measurement | Result |
+|---|---|---|
+| `poweron.png`, `power_0127*.csv` | scope 12.5 kS/s, mains switched on | HV command 0.28 V plateau then 2.26 V spike; charger output overshoots to 4.9 V, then 4.05 V; LH/RH quiet |
+| `poweroff.png`, `power_0126*.csv` | scope, mains switched off | HV command stays 0 V; charger output falls to 1.3 V in 0.3 s |
+| `hv_command_power_on.csv` | the three power-on captures as one table (t, HV command, charger, LH), 0.4 ms steps | for simulation; two 56 ms holes, marked in the header |
+
+## File formats
+
+- Scope `.csv`: time in s from the trigger (or capture start), then volts at the probe
+  tip: CH1 LH, CH2 RH, CH3 charger output, CH4 HV command after the analogue stage.
+- Analyser `.raw.gz`: gunzip, then one little-endian 16-bit word per sample, bit n =
+  CHn (CH0 P500, CH1 LED, CH9 PiEN, CH11 Pi PWM, CH13 Pi_Footswitch, CH14/CH15 the
+  LH/RH pair). `.sr` is a sigrok session file.
+
+## Not measured yet
+
+SD (P102) and HVDC (P014) as pins; the HV bus; anything with the RF board; bipolar mode;
+PiEN removal; mode change; fault input.
