@@ -469,9 +469,9 @@ Stimulus: PiEN tied to 3.3 V; the logic analyser's two generator outputs drive t
 | Quantity | Measured over the 11 starts | Intended |
 |---|---:|---:|
 | LH and RH before the first edge (8.2 µs visible) | 0.03 V, no edge | low |
-| First LH pulse width | 798 to 800 ns | 800 ns |
-| First LH rise to first RH rise | 995 to 999 ns | 1000 ns |
-| First RH pulse width | 797 to 800 ns | 800 ns |
+| First LH pulse width | 797.9 to 800.9 ns | 800 ns |
+| First LH rise to first RH rise | 995.5 to 998.9 ns | 1000 ns |
+| First RH pulse width | 797.0 to 799.5 ns | 800 ns |
 | Samples with LH and RH both high | 0 | 0 |
 
 The first pulse is positive and complete. The polarity risk of the new start recipe (stop level low, forced buffer transfer) did not materialise.
