@@ -77,6 +77,9 @@ Moved from `CLAUDE.md` (unchanged), plus the oscilloscope section (new, December
   wiring Dec 2026: CH1 = LH, CH2 = RH, CH3 = charger, CH4 = HV command after the analogue
   stage; probes x10 (the script's default). `--min-high 0.05` discards captures that
   only contain a contact spike and re-arms.
+- **Capture and generate at the same time is possible** with `la_pwm`'s
+  `capture=FILE:RATE:SAMPLES` step (one process). The older notes above that call PWM
+  and capture mutually exclusive are true for `sigrok-cli` only.
 - **Both generator outputs at once:** `~/sr/bin/la_pwm` (source `tools/la_pwm.c`, build
   `tools/la_pwm_build.sh`). `sigrok-cli` resets the other output on every call. Bench
   wiring: PWM1 -> P410 footswitch (off = LOW = pressed), PWM2 -> P104 PiPWM. Press for

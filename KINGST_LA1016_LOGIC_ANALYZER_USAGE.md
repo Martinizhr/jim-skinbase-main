@@ -219,3 +219,14 @@ footswitch pressed), `wait=MS` pauses. Give the full state of both outputs at th
 start of every call: opening the device resets them. Changing the Pi PWM duty
 without an interruption is only possible inside one call. A duty of 100 is a
 constant high, which the firmware reads as "no Pi PWM".
+
+`la_pwm` can also **capture while generating**, which `sigrok-cli` cannot: add a
+step `capture=FILE:RATE_HZ:SAMPLES`. It records CH0 to CH15 in the background while
+the following steps run, and the program waits for it at the end. The file holds
+one little-endian 16-bit word per sample (bit n = CHn).
+
+```sh
+# one start and stop at 2 MHz: release, start recording, press 400 ms, release
+la_pwm 2=1000:75 1=1000:100 wait=300 capture=seq.raw:2000000:1600000 wait=100 1=off wait=400 1=1000:100 wait=400
+```
+Verified up to 100 MHz with 8 million samples.

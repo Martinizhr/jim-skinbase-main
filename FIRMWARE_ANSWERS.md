@@ -2,7 +2,7 @@
 
 Reply to `bench/FIRMWARE_REQUIREMENTS_RevA.md`, **revision 2** (commit `c4be582` on `origin/bench`), written 14 December 2026 by the firmware-side assistant. Baseline `3ad40f1`, branch `rev-a-transformer`.
 
-**Status (update 8, 15 December 2026): measured on a board powered with 3.3 V only (no mains, no 12 V, no HV). T1 and T2 pass on the oscilloscope. The swept start (T9) was tested too: its first version did not sweep and stayed at 600 kHz; that is fixed, and the fixed version starts at 600 kHz and reaches 500 kHz in 2 ms along the intended line.** See "First hardware results" under Verification. Two things for you: **P500 is high while the processor is held in reset**, and **Pi PWM at exactly 100 % is read as "no signal" and stops the treatment**. Not measured yet: the sequence times, the gap in the middle of a sweep, bipolar mode.
+**Status (update 9, 15 December 2026): measured on a board powered with 3.3 V only (no mains, no 12 V, no HV), monopolar. Pass: first pulses (T1), running drive (T2), start and stop times (S1, S4), the command ramp, the fresh-press rule, and the swept start over a whole sweep (T9, after one fault in it was fixed).** See "First hardware results" under Verification. For you: **P500 is high while the processor is held in reset.** Not measured: SD and HVDC as pins, the HV command as a voltage, anything that needs 12 V, bipolar mode.
 
 Read in this order: "Swept start" (new), "Response to bench notes 2 and 4", "Response to bench reply 1", then "What is implemented" and "Verification". The answers Q1 to Q13 and objections O1 to O12 are as first written, apart from notes marked *(update 2)* or *(update 3)*.
 
@@ -501,7 +501,7 @@ The 0.1 % offset in all times is the internal oscillator. The 5 ns difference be
 | Released 0.5 s and pressed again inside the pause, held beyond it | No start |
 | Released and pressed after the pause | Start |
 
-**Finding for the bench side: Pi PWM at exactly 100 % stops the treatment.** A constant high level has no edges, so the firmware sees "no Pi PWM" after 50 ms and stops with reason "PiPWM". 99 % works and gives 0.69 V. T8 as written ("Pi PWM 100 % gives 14 % PWM-DAC duty") therefore cannot pass if the Pi's 100 % is a constant level. What does the Pi send at full intensity: a constant high, or a PWM that stays just below 100 %? If it is a constant high, the firmware needs a rule for it (for example: line constantly high for more than 50 ms counts as 100 %), and that rule weakens the "signal lost" detection, so it is your decision. Nothing is changed.
+**Pi PWM at exactly 100 % stops the treatment, but the Pi does not send that.** A constant high level has no edges, so the firmware sees "no Pi PWM" after 50 ms and stops with reason "PiPWM"; 99 % works and gives 0.69 V. The July 2026 measurements with the production Pi (`BOARD.md`, monopolar table) show what the Pi sends: **99.0 % at app intensity 100 %**, 94.0 % at 90 %. So full intensity is a real PWM and gives 98 % of the ceiling (0.69 V of 0.70 V with the bring-up ceiling, 4.9 V of 5.0 V with the full one). T8 as written ("Pi PWM 100 % gives 14 %") can only be shown with a generator at 99 %: measured 13.7 %. No firmware change proposed. If the last 2 % matter, the mapping could treat 99 % as full scale; say so if you want that.
 
 #### Swept start on hardware (T9, same setup, build with `-DSTART_SWEEP_ENABLE=1`)
 
@@ -529,8 +529,44 @@ What this does and does not show:
 - **The gap is measured at full resolution only at the start and after the end.** For the first 82 µs it is measured at 40 ns per sample (the 188 ns minimum is within that resolution). Between 82 µs and 2 ms only the frequency is measured, not the gap: the oscilloscope stores 4096 samples per capture and cannot trigger later in the sweep. A logic analyser capture of a whole sweep at 100 MHz or more is still needed for "no step shortens the gap"; it needs a Pi PWM source other than the analyser itself.
 - Each single step (one count, 8.3 ns) is below what these captures resolve; the staircase is confirmed as a line, not step by step.
 
+#### Sequence times and the whole sweep, on the logic analyser
+
+The analyser can capture while it generates, if both are done in one program (`tools/la_pwm`, new). That gave the two measurements the oscilloscope could not.
+
+**S1 and S4, one complete start and stop, default build, 2 MHz** (`S1_S4_sequence_2MHz.raw.gz`). Reference t0 is the falling edge of Pi_Footswitch (P207), which the firmware switches in the tick in which the debounced press is accepted; SD itself is not on the analyser.
+
+| Step | Measured | Intended |
+|---|---:|---:|
+| t0 to first LH/RH pulse | 99.96 ms | 100 ms (`T_SD_SETTLE_MS`) |
+| First LH/RH pulse to first P500 pulse | 21.97 ms | 20 ms to HVDC, first command step 1 ms later, visible in the next 1 ms period |
+| P500 period | 0.9995 ms | 1 ms |
+| P500 high time, pulse by pulse | 2, 4, 6 … 68 µs, then 69 to 70 µs | +2 µs per ms (10 mV per ms = full scale in 500 ms), up to 70 µs (0.35 V) |
+| Time to reach the target | 35 ms | 35 ms |
+| Release accepted (P207 rises) to last LH edge / last RH edge / P500 low | 6 µs / 9 µs / 13 µs | same 1 ms tick |
+| LH and RH during the run | 500 kHz throughout, 40 % | |
+
+So the start order and times are as specified, the ramp is linear from zero, and at a stop the drive and the command pin go off within 13 µs of each other. HVDC and SD are not on an instrument; their timing is inferred from P500 (which the firmware connects to its timer in the tick in which it switches HVDC on).
+
+**T9, one whole swept start, 100 MHz, 22142 consecutive periods** (`T9_sweep_whole_100MHz.raw.gz`; resolution 10 ns, one timer count is 8.3 ns).
+
+| Quantity | Measured | Intended |
+|---|---:|---:|
+| Both outputs before the first edge (35.9 ms recorded) | no edge | low |
+| Period at 0 / 0.4 / 0.8 / 1.2 / 1.6 / 2.0 ms (means over 0.1 ms, in counts) | 200.4 / 208.3 / 216.5 / 224.3 / 232.2 / 239.6 | 201 / 209 / 217 / 225 / 233 / 240 |
+| Sweep reaches the steady period | 2.03 ms | 2.0 to 2.02 ms |
+| Gap first-to-second pulse, whole sweep | 190 to 200 ns | 200 ns (24 counts) |
+| Gap second-to-first pulse, whole sweep | 190 to 210 ns | 200 or 208 ns (24 or 25 counts) |
+| Difference between the two pulse widths, any period | at most 10 ns | 0 |
+| Largest change of the period from one period to the next | 20 ns (two samples) | 8.3 ns |
+| Period ever falling back during the sweep | no | no |
+| Samples with both outputs high | 0 of 8 million | 0 |
+| After the sweep | 1999 ns, both widths 800 ns, 999 ns apart, gaps 199 ns | 500 kHz, 40 % |
+
+This closes the point left open above: no step of the sweep shortens the gap or lets the pulses overlap, within the 10 ns resolution. T9 passes on this setup.
+
+**The LH/RH labels of one instrument are swapped.** On the oscilloscope the probe labelled LH pulses first; on the analyser CH14 pulses first, which `BOARD.md` lists as RH. The firmware pulses LH (P401) first. One of the two instruments is connected the other way round; none of the results above depends on it, but it should be settled before anything is concluded about which transistor switches first.
+
 **Not measured in this session:**
-- The times of S1 and S4 (100 ms, 20 ms, the ramp, "everything off in one tick"): they need the logic analyser capturing while something else generates Pi PWM, or the Pi itself.
 - SD (P102) and HVDC (P014) as pins: not on any instrument; their state above is the firmware's own.
 - The HV command as a voltage: the analogue stage has no supply.
 - Bipolar mode and the mode change (PiTreatEn is not driven), PiEN removal (tied high), the fault input.

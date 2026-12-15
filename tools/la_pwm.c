@@ -7,6 +7,11 @@
  *   1=off | 2=off        output disabled (the pin then sits LOW)
  *   1=FREQ:DUTY          e.g. 2=1000:75 (Hz, percent); DUTY 100 = constant HIGH
  *   wait=MS              pause
+ *   capture=FILE:RATE_HZ:SAMPLES
+ *                        start a capture of CH0..CH15 in the background; the
+ *                        following steps run while it records. Raw file: one
+ *                        little-endian 16-bit word per sample (bit n = CHn).
+ *                        The program waits for the capture to finish at the end.
  * The outputs keep their last setting after the program ends.
  *
  * Bench wiring: PWM1 -> P410 footswitch (LOW = pressed), PWM2 -> P104 PiPWM.
@@ -21,6 +26,43 @@
 #include <time.h>
 
 static struct sr_dev_inst *sdi;
+static struct sr_session *session;
+static FILE *cap_file;
+static int cap_running;
+static unsigned long long cap_bytes;
+
+static void datafeed(const struct sr_dev_inst *d, const struct sr_datafeed_packet *p, void *u)
+{
+    (void) d; (void) u;
+    if (p->type == SR_DF_LOGIC) {
+        const struct sr_datafeed_logic *l = p->payload;
+        if (l->unitsize == 2) {
+            fwrite(l->data, 1, l->length, cap_file);
+        } else {                                   /* widen or narrow to 16 bit */
+            const uint8_t *b = l->data;
+            for (uint64_t i = 0; i + l->unitsize <= l->length; i += l->unitsize) {
+                uint16_t w = b[i] | (l->unitsize > 1 ? (uint16_t) b[i + 1] << 8 : 0);
+                fwrite(&w, 2, 1, cap_file);
+            }
+        }
+        cap_bytes += l->length;
+    } else if (p->type == SR_DF_END) {
+        cap_running = 0;
+    }
+}
+
+static void pump(long ms)                          /* wait while serving the capture */
+{
+    struct timespec t0, t;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    for (;;) {
+        while (g_main_context_iteration(NULL, FALSE)) { }
+        clock_gettime(CLOCK_MONOTONIC, &t);
+        if ((t.tv_sec - t0.tv_sec) * 1000L + (t.tv_nsec - t0.tv_nsec) / 1000000L >= ms) break;
+        struct timespec nap = { 0, 200000L };
+        nanosleep(&nap, NULL);
+    }
+}
 
 static struct sr_channel_group *group(const char *name)
 {
@@ -65,9 +107,22 @@ int main(int argc, char **argv)
     for (int i = 1; i < argc; i++) {
         char *a = argv[i];
         if (!strncmp(a, "wait=", 5)) {
-            long ms = atol(a + 5);
-            struct timespec ts = { ms / 1000, (ms % 1000) * 1000000L };
-            nanosleep(&ts, NULL);
+            pump(atol(a + 5));
+            continue;
+        }
+        if (!strncmp(a, "capture=", 8)) {
+            char file[512]; double rate; unsigned long long n;
+            if (sscanf(a + 8, "%511[^:]:%lf:%llu", file, &rate, &n) != 3) { fprintf(stderr, "bad step %s\n", a); return 2; }
+            cap_file = fopen(file, "wb");
+            if (!cap_file) { perror(file); return 1; }
+            set(NULL, SR_CONF_SAMPLERATE, g_variant_new_uint64((uint64_t) rate));
+            set(NULL, SR_CONF_LIMIT_SAMPLES, g_variant_new_uint64(n));
+            sr_session_new(ctx, &session);
+            sr_session_dev_add(session, sdi);
+            sr_session_datafeed_callback_add(session, datafeed, NULL);
+            cap_running = 1;
+            if (sr_session_start(session) != SR_OK) { fprintf(stderr, "capture start failed\n"); return 1; }
+            stamp(a);
             continue;
         }
         if ((a[0] != '1' && a[0] != '2') || a[1] != '=') { fprintf(stderr, "bad step %s\n", a); return 2; }
@@ -82,6 +137,14 @@ int main(int argc, char **argv)
             set(cg, SR_CONF_ENABLED, g_variant_new_boolean(TRUE));
         }
         stamp(a);
+    }
+    if (session) {
+        while (cap_running) pump(20);
+        sr_session_stop(session);
+        fclose(cap_file);
+        char msg[64];
+        snprintf(msg, sizeof msg, "capture complete, %llu bytes", cap_bytes);
+        stamp(msg);
     }
     sr_dev_close(sdi);
     sr_exit(ctx);
