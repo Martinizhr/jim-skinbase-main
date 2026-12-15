@@ -115,7 +115,7 @@ J-Link (`PIDR 0x40040086` bit10 = P410, `PODR 0x40040040` bit7 = P207).
     interrupt skipping, enabled only during a sweep) and taken over by the timer at
     the same period end. Arithmetic in `src/drive_wave.c`, PC-tested. `PER=` in the
     status line / `g_drive_period` = current period; `g_sweep_starts`, `g_sweep_done`,
-    `g_sweep_late` (steps postponed because the interrupt came late) for J-Link.
+    `g_sweep_late` (steps that waited for a period end before writing; about 6 per sweep measured) for J-Link.
     The HV ramp starts 20 ms after the drive, well after the sweep. Bipolar starts
     are unchanged. **Unverified on hardware (check T9).**
 - **PWM-to-DC / PWM DAC (GPT channel 11 → P500)** — 1 kHz saw-wave PWM through an

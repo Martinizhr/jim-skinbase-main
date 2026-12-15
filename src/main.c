@@ -674,7 +674,12 @@ static uint32_t      g_sweep_dead    = 0U;
 
 volatile uint32_t g_sweep_starts = 0U;   /* swept starts begun                         */
 volatile uint32_t g_sweep_done   = 0U;   /* swept starts that reached 500 kHz          */
-volatile uint32_t g_sweep_late   = 0U;   /* steps postponed: interrupt came too late in a period */
+volatile uint32_t g_sweep_late   = 0U;   /* steps that waited for the period end before writing */
+volatile uint32_t g_sweep_entry_max = 0U; /* latest point in a period (counts) at which the handler arrived */
+
+/* Counts kept clear before a period end: the four register writes take about 20
+ * CPU cycles (1 count = 1 cycle at 120 MHz). */
+#define SWEEP_WRITE_MARGIN  (48U)
 
 void drive_sweep_cb(timer_callback_args_t * p_args)
 {
@@ -692,26 +697,37 @@ void drive_sweep_cb(timer_callback_args_t * p_args)
 
     if (target > g_sweep_period)
     {
-        /* Only write when the whole set is certain to land before this period
-         * ends; otherwise take the next interrupt. One count per step. */
-        if (r->GTCNT < (g_sweep_period / 2U))
+        /* One count per step. The four values are computed first and then written
+         * back to back, and all four must land inside ONE timer period, because
+         * the timer takes them over together at the period end. The interrupt
+         * arrives well into its period (the FSP handler alone costs more than half
+         * of one), so: if the period is about to end, let it end and write right
+         * after the wrap. The wait is shorter than SWEEP_WRITE_MARGIN counts. */
+        drive_edges_t e;
+        uint32_t      period = g_sweep_period + 1U;
+        drive_edges(period, sweep_width(period, g_sweep_dead), PWM_BASE_OFFSET, &e);
+
+        uint32_t cnt = r->GTCNT;
+        if (cnt > g_sweep_entry_max)
         {
-            drive_edges_t e;
-            uint32_t      period = g_sweep_period + 1U;
-            drive_edges(period, sweep_width(period, g_sweep_dead), PWM_BASE_OFFSET, &e);
-
-            r->GTPBR          = e.period - 1U;
-            r->GTCCR[GTCCR_C] = e.rh_lead;
-            r->GTCCR[GTCCR_D] = e.rh_trail;
-            r->GTCCR[GTCCR_F] = e.lh_trail;      /* lh_lead (GTCCRE) never changes */
-
-            g_sweep_period = period;
-            g_drive_period = period;
+            g_sweep_entry_max = cnt;
         }
-        else
+        if (cnt >= (g_sweep_period - SWEEP_WRITE_MARGIN))
         {
             g_sweep_late++;
+            while (r->GTCNT >= cnt)
+            {
+                /* until the counter has wrapped */
+            }
         }
+
+        r->GTPBR          = e.period - 1U;
+        r->GTCCR[GTCCR_C] = e.rh_lead;
+        r->GTCCR[GTCCR_D] = e.rh_trail;
+        r->GTCCR[GTCCR_F] = e.lh_trail;          /* lh_lead (GTCCRE) never changes */
+
+        g_sweep_period = period;
+        g_drive_period = period;
     }
 
     if (g_sweep_period >= PWM_PERIOD_COUNTS)

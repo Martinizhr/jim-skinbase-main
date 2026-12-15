@@ -303,8 +303,11 @@ new machine. See `vendor/README.md`. The build still compiles the live
   written directly after `R_GPT_Open`. The IRQ is **NVIC slot 11** (added to
   `common_data.c` / `vector_data.h` in the variant → `tools/sync_fsp_support.sh
   save` was run), priority 2 (must preempt the 1 ms tick), and is NVIC-enabled only
-  while a sweep runs. The handler skips a step if `GTCNT` is already past half the
-  period. Not LA-verified (T9).
+  while a sweep runs. **The handler arrives late in a period** (the FSP interrupt path alone costs
+  more than half of one; a first version that only wrote "in the first half" never
+  stepped and stayed at 600 kHz). So it computes first, and if fewer than 48 counts
+  are left it spins until the counter wraps, then writes the four registers back to
+  back. Scope-verified on 3.3 V (15 Dec 2026): sweep follows the line, ends at 240.
 - **Main stack is only 1 KB (`BSP_CFG_STACK_MAIN_BYTES 0x400`).** The UART text
   buffers in `main.c` are `static` for that reason; do not put large arrays on the
   stack.
