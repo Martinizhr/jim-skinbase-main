@@ -2,7 +2,7 @@
 
 Reply to `bench/FIRMWARE_REQUIREMENTS_RevA.md`, **revision 2** (commit `c4be582` on `origin/bench`), written 14 December 2026 by the firmware-side assistant. Baseline `3ad40f1`, branch `rev-a-transformer`.
 
-**Status (update 9, 15 December 2026): measured on a board powered with 3.3 V only (no mains, no 12 V, no HV), monopolar. Pass: first pulses (T1), running drive (T2), start and stop times (S1, S4), the command ramp, the fresh-press rule, and the swept start over a whole sweep (T9, after one fault in it was fixed).** See "First hardware results" under Verification. For you: **P500 is high while the processor is held in reset.** Not measured: SD and HVDC as pins, the HV command as a voltage, anything that needs 12 V, bipolar mode.
+**Status (update 10, 15 December 2026): first mains power-on measured. At switch-on the HV command (control voltage to the HV supply) sits at 0.3 V for about 0.35 s and then spikes to 2.26 V for some milliseconds before the firmware holds it at zero. See "First mains power-on" under Verification. No treatment has been run on mains yet.** On 3.3 V only (monopolar) these pass: first pulses (T1), running drive (T2), start and stop times (S1, S4), the command ramp, the fresh-press rule, and the swept start over a whole sweep (T9, after one fault in it was fixed).
 
 Read in this order: "Swept start" (new), "Response to bench notes 2 and 4", "Response to bench reply 1", then "What is implemented" and "Verification". The answers Q1 to Q13 and objections O1 to O12 are as first written, apart from notes marked *(update 2)* or *(update 3)*.
 
@@ -571,6 +571,27 @@ This closes the point left open above: no step of the sweep shortens the gap or 
 - The HV command as a voltage: the analogue stage has no supply.
 - Bipolar mode and the mode change (PiTreatEn is not driven), PiEN removal (tied high), the fault input.
 - One electrical observation: pressing the real footswitch by hand put a spike of several volts, shorter than a microsecond, on all four oscilloscope channels at once, and once all three USB instruments dropped off the computer at the moment of a press. With the electronic press there is no spike. Not investigated.
+
+### First mains power-on, 15 December 2026 (J-Link removed, default build, no treatment started)
+
+Oscilloscope free-running at 12.5 kS/s on LH, RH, charger output (no cell fitted) and the HV command after the analogue stage; x10 probes. Captures are back to back with about 55 ms unrecorded between them. Files: `verification/2026-12-15_mains/` (`poweron.png` shows it at a glance).
+
+**The HV command is not zero while the board powers up.**
+
+| Phase | HV command (control voltage to the HV supply) |
+|---|---|
+| Mains off | 0.00 V |
+| Supplies coming up, logic supply not yet up | steps to 0.60 V, settles at 0.28 V, stays there for about 0.35 s |
+| The moment the logic supply comes up (LH/RH leave their unpowered level) | **spike to 2.26 V**, above 1 V for 8.8 ms |
+| After the spike | below 0.2 V 11 ms after the peak, below 0.1 V after 15 ms, then 0.06 V |
+| Idle | 0.06 V |
+
+This is the reset-state level of P500 (pull-up, seen on the pin in the 3.3 V test above) reaching the supply's control input before the firmware holds the pin low. The firmware cannot shorten it: it happens before and while the processor leaves reset. 2.26 V is a command for about 96 V at your 42.6 V per volt. **Whether the HV supply acts on it depends on HVDC (P014, also pulled up in the V1.00 schematic) and on how fast the supply follows; neither is measured.** This needs a look at the bus voltage during power-on before the transformer is trusted at switch-on, and probably a hardware change (pull-down instead of pull-up on P500 and P014).
+
+Other observations at power-on and power-off:
+- LH and RH: no pulse, no edge other than the supply coming up.
+- Charger output without a cell: overshoots to 4.9 V for about 20 ms when it starts, then 4.05 V. At power-off it falls to 1.3 V within 0.3 s and decays slowly from there.
+- Power-off: the HV command stays at 0 V.
 
 ### Not done, and why
 
