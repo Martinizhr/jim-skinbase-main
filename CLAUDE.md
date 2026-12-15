@@ -41,23 +41,10 @@ PlatformIO + Renesas FSP firmware for a custom board with an R7FA6T1AD3CFM
 pio run                       # -> .pio/build/custom_ra6t1/firmware.{elf,bin}
 pio run -t clean && pio run   # after any variant/framework edit
 ```
-Flash with the manual J-Link recipe, not `pio run -t upload`:
-```
-JLinkExe -device R7FA6T1AD -if SWD -speed 1000 -NoGui 1 -CommanderScript <script>
-# script:
-si SWD
-speed 1000
-connect
-halt
-loadbin <abs path>/.pio/build/custom_ra6t1/firmware.bin, 0x0
-verifybin <abs path>/.pio/build/custom_ra6t1/firmware.bin, 0x0
-r
-g
-qc
-```
-Expect `Programming flash ... O.K.` and `Verify successful.` Check JLink's own
-output; `pio` reports success even when the probe failed. SWD: SWDIO→P108,
-SWCLK→P300, GND, VTref→3V3. A healthy `firmware.bin` is a few KB, with
+Flash with the manual J-Link recipe in `docs/notes/build-and-variant.md`
+("Flashing"), not `pio run -t upload`. Expect `Programming flash ... O.K.` and
+`Verify successful.` Check JLink's own output; `pio` reports success even when
+the probe failed. A healthy `firmware.bin` is a few KB, with
 `ffffffff fffdffff` at offset 0x400.
 
 ## Device facts
