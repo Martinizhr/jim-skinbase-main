@@ -47,6 +47,10 @@ during the pause discarded, fresh press needed after every stop, Pi PWM 60/75/99
 |---|---|---|
 | `poweron.png`, `power_0127*.csv` | scope 12.5 kS/s, mains switched on | HV command 0.28 V plateau then 2.26 V spike; charger output overshoots to 4.9 V, then 4.05 V; LH/RH quiet |
 | `poweroff.png`, `power_0126*.csv` | scope, mains switched off | HV command stays 0 V; charger output falls to 1.3 V in 0.3 s |
+| `power_cycle_la_100kHz_18s5.raw.gz` | analyser 100 kHz, 18.5 s around the same power cycle (P500 pin, LED, PiEN, Pi_Footswitch) | P500 pin high 4.6 ms at power-on (this is the 2.26 V spike after the filter) and 172 ms at power-off (no command voltage results then); first LED edge 37 ms after the pin goes low |
+| `start_ramp_99pct.csv` | scope, HV command voltage at a start, Pi PWM 99 %, RF board absent | 0.053 V → 0.718 V; 5 % at 29 ms, 50 % at 61 ms, 95 % at 92 ms after the first LH pulse (firmware ramp ends at 91 ms); ripple 0.06 V peak to peak at 1 kHz |
+| `stop_99pct.csv` | scope, HV command voltage at a stop | 50 % 5 ms, 10 % 10 ms, 2 % 14 ms after the last LH pulse |
+| (no file, scope levels) | HV command voltage against Pi PWM, drive running | idle 0.05 V; 50 % → 0.05 V; 60 % → 0.19 V; 75 % → 0.39 V; 99 % → 0.72 V. Step per percent of PWM-DAC duty = 49 mV, i.e. **4.9 V at 100 % duty** (assumed 5.0 V) on top of a 0.05 V offset. Scope accuracy about 3 %, and its own zero error is not calibrated out |
 | `hv_command_power_on.csv` | the three power-on captures as one table (t, HV command, charger, LH), 0.4 ms steps | for simulation; two 56 ms holes, marked in the header |
 
 ## File formats
@@ -59,5 +63,5 @@ during the pause discarded, fresh press needed after every stop, Pi PWM 60/75/99
 
 ## Not measured yet
 
-SD (P102) and HVDC (P014) as pins; the HV bus; anything with the RF board; bipolar mode;
+SD (P102) and HVDC (P014) as pins; the HV bus (also during treatments on mains without the RF board: the supply gets a command up to 0.72 V); anything with the RF board; bipolar mode;
 PiEN removal; mode change; fault input.

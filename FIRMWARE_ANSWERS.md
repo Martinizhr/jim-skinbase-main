@@ -593,6 +593,26 @@ Other observations at power-on and power-off:
 - Charger output without a cell: overshoots to 4.9 V for about 20 ms when it starts, then 4.05 V. At power-off it falls to 1.3 V within 0.3 s and decays slowly from there.
 - Power-off: the HV command stays at 0 V.
 
+### HV command as a voltage, on mains without the RF board (15 December 2026)
+
+Default build, bring-up ceiling, monopolar, treatments started with the analyser as footswitch and Pi PWM. Scope on the HV command after the analogue stage (6 mV per step). This answers part of your Q2.
+
+| Pi PWM | Firmware command | PWM-DAC duty | Measured voltage |
+|---:|---:|---:|---:|
+| none / idle | 0 | pin low | 0.05 V |
+| 50 % | 0.00 V | 0 % | 0.05 V |
+| 60 % | 0.14 V | 2.8 % | 0.19 V |
+| 75 % | 0.35 V | 7.0 % | 0.39 V |
+| 99 % | 0.69 V | 13.7 % | 0.72 V |
+
+- **Scale: 49 mV per percent of duty, so 4.9 V at 100 %** (the firmware assumes 5.0 V), linear over this range, plus an offset of 0.05 V that is also there at idle. Scope gain is good to about 3 % and its zero is not calibrated, so the offset may partly be the scope. Only the lowest 14 % of the range is covered.
+- Ripple at 1 kHz: 0.06 V peak to peak at 0.72 V.
+- **Start:** the voltage follows the firmware ramp with about 4 ms delay (95 % at 92 ms after the first LH pulse; the firmware ramp ends at 91 ms).
+- **Stop:** 50 % after 5 ms, 10 % after 10 ms, 2 % after 14 ms. The firmware drops the pin at once; this is the filter.
+- **Power cycle on the pin itself** (analyser): P500 is high for 4.6 ms at power-on, which is the 2.26 V spike after the filter, and for 172 ms at power-off, where no command voltage results.
+
+The HV supply's output was not measured. With the RF board absent the supply still received these commands.
+
 ### Not done, and why
 
 **Nothing was flashed and nothing was measured on a board.** The J-Link and the logic analyser were not reachable from the development VM. All checks of section 6 are open as hardware checks:
