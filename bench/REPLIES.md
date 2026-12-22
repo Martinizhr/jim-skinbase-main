@@ -119,3 +119,16 @@ At 10 V bus the switching margin was measured against frequency. With a fixed 40
 
 Measured with the generator, bus present each time: a start at 600 kHz peaks at 0.53 to 0.76 of the normal 500 kHz amplitude and a sweep down to 500 kHz in 1 to 2 ms does not overshoot, at all three loads (electrodes touching, apart, leads off) at 10 V and touching at 30 V. The specification in notes 4 and 5 stands unchanged: 600 kHz start, constant gap of 24 counts, `START_SWEEP_MS` default 2. What the bench could not test and the logic analyser must show: the start and the sweep as one event, and the stepped sweep of the timer.
 
+## Bench note 7 (2026-12-22): dry run of the joined unit, analyser wires to identify
+
+State on the bench: main board, Raspberry Pi, HV supply and RF driver board (Rev A, heatsink fitted) are wired together. Martin's decision: the P500 pull-up is NOT reworked on this board; the reset-state command stays an open hazard, handled by procedure (HV supply on last and off first; no flash, no reset and no J-Link while the HV supply is powered).
+
+The analyser's wires were unplugged and put back; the channel map is uncertain (Martin's guess: CH8, CH9 and perhaps CH14 are affected).
+
+Request, with the **HV supply mains OFF** and the J-Link unplugged:
+
+1. Capture all 16 channels while Martin, on the Pi, changes mode, moves the intensity slider and presses the footswitch for a few seconds. Identify each wire by its signature (500 kHz pair = RH/LH, 1 kHz PWM during treatment = P500, PWM whose duty follows the slider = Pi PWM, level that follows the footswitch = Pi_Footswitch, level that follows the mode = PiTreatEn, PiEN, LED blink) and report the actual map.
+2. From the same session: the Pi PWM frequency and duty range (`g_pipwm_period` cannot be read without the J-Link, so from the capture), what PiEN does around a treatment, and the start and stop sequence with the real Pi and real footswitch (first LH/RH pulses, P500 ramp, everything off at release).
+3. State which build is on the board (commit, ceiling, swept start on or off).
+
+After that the HV supply is switched on and the bench side records bus, primary, output and bus current with the LAN scope.
