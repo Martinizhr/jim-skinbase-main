@@ -5,8 +5,34 @@ address `0x00000000`. There is no bootloader — this is the whole application.
 
 | File | Format | Use for |
 |------|--------|---------|
-| `firmware.hex`  | Intel HEX        | **Recommended for customer support / production.** Self-describing addresses; loads with Renesas Flash Programmer, SEGGER J-Flash, or J-Link `loadfile`. Includes the OFS config registers at `0x400`. |
+| `firmware.hex`  | Intel HEX        | **Original transformer only (July 2026).** Recommended format for customer support / production. Self-describing addresses; loads with Renesas Flash Programmer, SEGGER J-Flash, or J-Link `loadfile`. Includes the OFS config registers at `0x400`. |
 | `firmware.srec` | Motorola S-record | Same as above; the native format for Renesas Flash Programmer (`.mot`/`.srec`). |
+
+## Rev A transformer: `skinbase_main_RevA_5V0_sweep`
+
+**Use these two files for boards with the Rev A transformer.**
+
+| File | Format | SHA-256 |
+|------|--------|---------|
+| `skinbase_main_RevA_5V0_sweep.hex`  | Intel HEX         | `0b8ded0ef3d8ba94e9f5381be1edf7f3ec695d37f82050173807851a9c90fabf` |
+| `skinbase_main_RevA_5V0_sweep.srec` | Motorola S-record | `251e7673051a352e69144eb436b593a8ea08c7b448d12929d5601133dc74ae04` |
+
+- Source: branch `rev-a-transformer`, commit `2c93180`, built with
+  `-DSTART_SWEEP_ENABLE=1 -DHV_MONO_FULL_CEILING=1`, nothing else changed.
+- What it is: full monopolar ceiling 5.0 V (owner's decision, 22 December 2026),
+  monopolar duty 40 %, swept start 600 kHz to 500 kHz in 2 ms, slew 500 ms full scale,
+  3 s restart pause.
+- Both files hold the same image, byte for byte the one that was flashed and measured
+  on 22 December 2026 (`verification/2026-12-22_full-ceiling-2c93180/`).
+- How to tell it is on a board: the UART boot text (115200-8N1) contains
+  `monopolar HV ceiling 5000mV (FULL)` and
+  `Build: git 2c93180, HV_MONO_FULL_CEILING=1 START_SWEEP_ENABLE=1 START_SWEEP_START_HZ=600000 START_SWEEP_MS=2`.
+- OFS record at `0x0400`: `FFFFFFFF FFFDFFFF`, checked in both files.
+
+## Original transformer: `firmware.hex`, `firmware.srec`
+
+**`firmware.hex` and `firmware.srec` are the July 2026 firmware for the original
+transformer. They must not be used with the Rev A transformer.**
 
 Both are generated from the linked ELF:
 
