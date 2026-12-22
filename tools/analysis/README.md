@@ -18,6 +18,7 @@ The scope scripts need numpy; `scope_autowatch.py` needs the scope environment
 | `la_pi_session.py FILE.raw` | `session_100kHz_300s.raw` (22 Dec) | Pi PWM frequency and duty per PiEN window, P500 duty per treatment, LED, footswitch input edges |
 | `la_first_pulses.py FILE.raw` | 10 MHz capture of a start | LH/RH periods and widths from the first pulse, which channel leads, overlap |
 | `la_uart_ramp.py FILE.raw` | 10 MHz capture of a start | decodes the UART status lines on CH5; P500 ramp; Pi PWM jitter |
+| `la_presses.py T0 FILE.raw[.gz] ...` | 100 kHz recordings of the joined unit (22 Dec) | every press: clock time, mode, Pi PWM, PiEN, start and stop times, pedal release to drive off, discarded presses |
 | `scope_autowatch.py OUTDIR SECONDS TIME_DIV_INDEX` | the scope | free-running recorder; saves captures with activity |
 
 Capture tools: `tools/scope.py` (scope), `~/sr/bin/la_pwm` built from `tools/la_pwm.c`

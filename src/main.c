@@ -1023,22 +1023,30 @@ static void uart_status_line(void)
     }
 }
 
+#ifndef BUILD_GIT
+ #define BUILD_GIT "unknown"   /* set by tools/git_rev.py */
+#endif
+
 /* Boot banner: which HV ceiling this build has (V3) and the sequence constants. */
 static void uart_boot_banner(void)
 {
-    static char buf[320];   /* static: the main stack is only 1 KB */
+    static char buf[448];   /* static: the main stack is only 1 KB */
     int n = snprintf(buf, sizeof(buf),
         "\r\nRA6T1 debug console (SCI2 @ 115200) up\r\n"
         "Rev A sequence: monopolar HV ceiling %lumV (%s), bipolar %lumV, "
         "mono duty %u.%u%%, slew %ums full scale, drive-before-HV %ums, pause %ums, "
-        "swept start %s\r\n",
+        "swept start %s\r\n"
+        "Build: git %s, HV_MONO_FULL_CEILING=%u START_SWEEP_ENABLE=%u "
+        "START_SWEEP_START_HZ=%lu START_SWEEP_MS=%u\r\n",
         (unsigned long) MONOPOLAR_HV_ACTIVE_MAX_MV,
         HV_MONO_FULL_CEILING ? "FULL" : "BRING-UP",
         (unsigned long) BIPOLAR_HV_MAX_MV,
         (unsigned) (MONO_LHRH_DUTY_PM / 10U), (unsigned) (MONO_LHRH_DUTY_PM % 10U),
         (unsigned) HV_SLEW_FULL_SCALE_MS, (unsigned) T_DRIVE_BEFORE_HV_MS,
         (unsigned) T_RESTART_LOCKOUT_MS,
-        START_SWEEP_ENABLE ? "ON (mono, sweep to 500 kHz)" : "off");
+        START_SWEEP_ENABLE ? "ON (mono, sweep to 500 kHz)" : "off",
+        BUILD_GIT, (unsigned) HV_MONO_FULL_CEILING, (unsigned) START_SWEEP_ENABLE,
+        (unsigned long) START_SWEEP_START_HZ, (unsigned) START_SWEEP_MS);
 
     if (n > 0)
     {

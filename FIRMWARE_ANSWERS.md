@@ -2,6 +2,8 @@
 
 Reply to `bench/FIRMWARE_REQUIREMENTS_RevA.md`, **revision 2** (commit `c4be582` on `origin/bench`), written 14 December 2026 by the firmware-side assistant. Baseline `3ad40f1`, branch `rev-a-transformer`.
 
+**Status (update 12, 22 December 2026): the treatments of 02:45 to 02:57 are analysed press by press ("Joined unit, treatments" under Verification): 9 ran, 1 was discarded, all times as specified. New and important: whenever the processor is not running (power-off, power-on, held by the debugger), the pins read P500 high, HVDC high and SD low, which is "HV on, full command, driver enabled". The boot line now carries the git commit and the build switches. The swept-start build is built but NOT flashed yet: the board is part of the joined unit.**
+
 **Status (update 11, 22 December 2026): bench note 7 answered. Joined unit with the real Pi, HV supply mains off: channel map, Pi PWM, PiEN and the start and stop sequence measured; the board runs a default build (700 mV ceiling, no swept start). See "Joined unit, dry run" under Verification. One thing to know before the HV supply is switched on: an interrupted footswitch contact after the drive has started ends the treatment and the following held press is discarded.**
 
 **Status (update 10, 15 December 2026): first mains power-on measured. At switch-on the HV command (control voltage to the HV supply) sits at 0.3 V for about 0.35 s and then spikes to 2.26 V for some milliseconds before the firmware holds it at zero. See "First mains power-on" under Verification. No treatment has been run on mains yet.** On 3.3 V only (monopolar) these pass: first pulses (T1), running drive (T2), start and stop times (S1, S4), the command ramp, the fresh-press rule, and the swept start over a whole sweep (T9, after one fault in it was fixed).
@@ -704,6 +706,53 @@ If the commit has to be certain, the next build should print its git hash in the
 - **A release during the 100 ms SD wait restarts without the pause.** In one press the contact opened 60 ms after SD went low, before the first pulse. SD went high 100 ms after that release and low again 1 ms later for the new start, and the treatment began about 160 ms later than the first attempt would have. No LH/RH pulse came out in between. Is "no pause when the drive never ran" what you want? It is what the sequencer does today.
 - The Pi does not show the user that a press was discarded (PiEN high, PWM running, sounder as usual). Not a firmware matter, but the Pi cannot know: there is no "RF active" line (see O2).
 - P500 pull-up not reworked, as decided: nothing new measured about that here.
+
+### Joined unit, treatments (22 December 2026, 02:45 to 03:05)
+
+Same setup, channels and build as the dry run above. Four consecutive analyser recordings of 300 s at 100 kHz (10 µs resolution). Clock times are the PC's, good to about 0.3 s; the bench scope's clock may differ by a constant. Files: `verification/2026-12-22_joined-treatments/`. All presses monopolar. The contact was clean in every press (one edge each way).
+
+**The press at about 02:41 (20 %) is not recorded here.** Recording began at 02:45:04.
+
+| # | Press (Pi_Footswitch low) | Slider | Pi PWM | PiEN after press | First pulse after press | HVDC after press | P500 settled | Treatment (HVDC high) | Release (Pi_Footswitch high) | Pedal release to drive off | Bench record |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---|---:|---|
+| 1 | 02:45:20.81 | 50 % | 74.0 % | 100.9 ms | 202.7 ms | 222.7 ms | 6.67 % | 12.76 s | 02:45:33.80 | 2.18 ms | "02:45 (50 %)" |
+| 2 | 02:45:35.96 | 50 % | 74.0 % | 100.2 ms | none | none | | **discarded** | 02:45:38.27 | | |
+| 3 | 02:47:07.57 | 100 % | 99.0 % | 100.3 ms | 201.9 ms | 221.9 ms | 13.71 % | 10.78 s | 02:47:18.58 | 2.88 ms | |
+| 4 | 02:49:37.43 | 100 % | 99.0 % | 100.8 ms | 202.8 ms | 222.8 ms | 13.67 % | 8.76 s | 02:49:46.42 | 2.22 ms | "02:49 (100 %)" |
+| 5 | 02:51:51.94 | 100 % | 99.0 % | 100.5 ms | 202.8 ms | 222.8 ms | 13.69 % | **74.00 s** | 02:53:06.17 | 2.80 ms | "75 s hold, 02:53" |
+| 6 | 02:56:18.59 | 20 % | 59.0 % | 100.3 ms | 201.9 ms | 221.8 ms | 2.46 % | 9.52 s | 02:56:28.33 | 2.58 ms | |
+| 7 | 02:56:33.26 | 20 % | 59.0 % | 100.3 ms | 201.7 ms | 221.7 ms | 2.50 % | 4.38 s | 02:56:37.87 | 2.11 ms | "second press on a charged bus, 02:56" |
+| 8 | 02:56:41.33 | 20 % | 59.0 % | 101.0 ms | 202.8 ms | 222.7 ms | 2.46 % | 6.02 s | 02:56:47.57 | 2.25 ms | |
+| 9 | 02:56:51.22 | 20 % | 59.0 % | 100.2 ms | 202.0 ms | 222.0 ms | 2.49 % | 5.48 s | 02:56:56.92 | 2.50 ms | |
+
+- **Start, all 9:** the footswitch input goes low 19.1 to 19.5 ms before Pi_Footswitch (debounce); SD goes low 1.5 to 2.4 ms after PiEN; first pulse 99.8 to 99.9 ms after SD; HVDC 20.0 ms after the first pulse. From the pedal to the first pulse: 221 to 222 ms, of which 100 ms are the Pi.
+- **Stop, all 9:** the last drive sample, the last P500 pulse and HVDC low are in the same 10 µs sample as Pi_Footswitch going high (P500 and HVDC within 0.02 ms; once the last drive sample is 0.04 ms earlier, which is the 100 kHz sampling of an 800 ns pulse). SD goes high 99.8 to 100.0 ms later, PiEN low 100.4 to 101.1 ms later. **Pedal release to drive off: 2.1 to 2.9 ms** (the release debounce, nominally 3 ms).
+- **Press 2 was discarded, as specified.** It began 2.17 s after the stop of press 1, inside the 3 s restart pause, and was held for 2.3 s. No SD, no pulse, no HVDC. The Pi raised PiEN and sent its PWM as for any press.
+- Presses 7, 8 and 9 began 4.9 s, 3.5 s and 3.7 s after the previous stop and all ran. Press 7 is the shortest interval that started a treatment.
+- The 74 s treatment: Pi PWM, P500 duty and the drive are steady from start to end; no interruption.
+- The P500 duty is the same as in the dry run for the same slider value (2.4 / 6.7 / 13.7 %).
+
+#### Pins while the processor is not running (found in the fourth recording)
+
+The board was switched off at 03:01:57.75 and came back at 03:02:39.92; a J-Link is on the PC's USB since then. What the analyser shows:
+
+| Time | Processor | P500 | HVDC (P014) | SD (P102) | LH/RH |
+|---|---|---|---|---|---|
+| 03:01:57.75, power going down | stops (LED and UART end) | high for 61 ms | high for 56 ms | low | low |
+| until 03:02:39.92 | off | low | low | low | low |
+| 03:02:39.92, power coming up | in reset for 6 ms | high for 6 ms | high for 6 ms | low | low |
+| the next 0.43 s | runs (LED, UART) | low | low | high | low |
+| from 03:02:40.35, still so at 03:05:50 | stopped | **high** | **high** | **low** | low |
+
+**Whenever the processor is not driving its pins, the three lines read "HV supply enabled, full command, driver not shut down".** For P500 this was known (pull-up, findings of 15 December). For HVDC and SD it is new: they could not be seen before today, when those two wires were found on the analyser. LH and RH stay low in every one of these states, so no RF is driven; what the HV supply does with "enabled, full command" for 6 ms, 60 ms or as long as a debugger holds the processor is for the bench side to say. I have not established what pulls HVDC high and SD low (parts on the RF board or the HV supply, or the levels of unpowered inputs seen by the analyser); the HV supply's and RF board's own supplies were not known to me at these moments.
+
+I do not know why the processor stopped 0.43 s after power came back; nothing was run on the J-Link from this side. It matches a debugger holding the processor.
+
+#### Boot line
+
+The UART boot text has a third line, for example
+`Build: git e845a13, HV_MONO_FULL_CEILING=0 START_SWEEP_ENABLE=1 START_SWEEP_START_HZ=600000 START_SWEEP_MS=2`.
+The hash is the commit that was built; `+dirty` after it means uncommitted changes (`tools/git_rev.py`). It is printed once, at start-up, so it has to be caught at power-on. Not yet seen on hardware.
 
 ### Not done, and why
 

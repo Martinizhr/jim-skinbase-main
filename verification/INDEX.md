@@ -65,6 +65,13 @@ Footswitch = a jumper pushed on by hand. Channel map as found: the folder's READ
 | `session_100kHz_300s.raw.gz` | analyser 100 kHz, 300 s: mode change, six presses at different slider values | documented channel map confirmed, four more wires identified (HVDC, SD, footswitch input, UART). Pi PWM 1000.0 Hz; 57 / 67 % (bipolar 20 / 50 %), 59 / 74 / 99 % (monopolar 20 / 50 / 100 %), none at 0 %. PiEN rises 100 ms after Pi_Footswitch and falls 100 ms after it. Five stops: all outputs off in the same 10 µs sample as Pi_Footswitch, SD 99.8 ms later. Two treatments cut short by an interrupted contact, then the held press discarded |
 | `start_mono50_10MHz_2s8.raw.gz` | analyser 10 MHz, one start, monopolar 50 % | SD low 2.1 ms after PiEN; first pulse 99.81 ms after SD, 500 kHz from the first period (no sweep), 800 ns wide, second channel 1000 ns later, no overlap; HVDC 19.96 ms after the first pulse; P500 2.0 ms after HVDC, +2 µs per ms, final 6.68 % after 33 ms. UART: `CEIL=700mV`, `PER=240` |
 
+## `2026-12-22_joined-treatments/` — joined unit, ten presses, then a power cycle
+
+| File | Measurement | Result |
+|---|---|---|
+| `rec_0245_*`, `rec_0250_*`, `rec_0255_*` | analyser 100 kHz, 02:45 to 03:00 | 9 treatments (20, 50, 100 %, one of 74 s) and 1 discarded press (2.2 s after a stop). Every start: PiEN 100.2 to 101.0 ms after Pi_Footswitch, first pulse 201.7 to 202.8 ms, HVDC 221.7 to 222.8 ms. Every stop: drive, P500 and HVDC off in the same 10 µs sample as Pi_Footswitch; pedal release to drive off 2.1 to 2.9 ms |
+| `rec_0300_*` | analyser 100 kHz, board power off and on | **with the processor not running the pins read P500 high, HVDC high, SD low (= run)**: for 56 to 61 ms at power-off, 6 ms at power-on, and continuously from 03:02:40.35 on (J-Link connected). LH/RH stay low |
+
 ## File formats
 
 - Scope `.csv`: time in s from the trigger (or capture start), then volts at the probe
