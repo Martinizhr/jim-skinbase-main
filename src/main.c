@@ -652,7 +652,7 @@ static uint32_t duty_width(uint32_t duty_pm)
 
 /* ------------------------------------------------------------------------- *
  * Swept-frequency start (bench notes 3 and 4; monopolar only; build switch
- * START_SWEEP_ENABLE, default off). The drive starts at START_SWEEP_START_HZ (600 kHz) and the
+ * START_SWEEP_ENABLE, default on). The drive starts at START_SWEEP_START_HZ (600 kHz) and the
  * period grows one count at a time to the normal 240 counts within
  * START_SWEEP_MS, with the dead time between the two pulses kept constant.
  *

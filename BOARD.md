@@ -109,10 +109,10 @@ J-Link (`PIDR 0x40040086` bit10 = P410, `PODR 0x40040040` bit7 = P207).
     is **LOW** (UM fig. 22.35). A duty change while running (Bipolar only) is
     written in the first half of a period so both outputs change at the same
     period end. **Unverified on hardware.**
-  - **Swept-frequency start (build switch `-DSTART_SWEEP_ENABLE=1`, default OFF;
-    monopolar only).** Reason: a start at 500 kHz with the HV bus still charged
+  - **Swept-frequency start (default ON since 22 Dec 2026; `-DSTART_SWEEP_ENABLE=0`
+    builds the normal start; monopolar only).** Reason: a start at 500 kHz with the HV bus still charged
     overshoots 1.6–2× (and the bus needs ~54 s to decay); on the bench a start at
-    600–650 kHz swept down to 500 kHz does not overshoot. With the switch on, a
+    600–650 kHz swept down to 500 kHz does not overshoot. With the sweep built in, a
     monopolar start loads period **200 counts (600 kHz, `START_SWEEP_START_HZ`;
     `-DSTART_SWEEP_START_HZ=650000U` gives 185 counts = 648.6 kHz)** and the period
     grows one count at a time to 240 within `START_SWEEP_MS` = 2 ms. The **gap between

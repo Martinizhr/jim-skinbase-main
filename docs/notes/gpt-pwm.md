@@ -82,7 +82,7 @@ Moved unchanged from `CLAUDE.md`.
   the 32-bit `PCNTR1` (bits 15..0 direction, 31..16 level). Use `PCNTR1`, not the
   16-bit `PODR`/`PDR` names: manual and device header describe those
   inconsistently. Strong definition in `main.c` overrides the weak FSP one.
-- **Swept-frequency start (`-DSTART_SWEEP_ENABLE=1`, default off; `drive_wave.c/.h`
+- **Swept-frequency start (default on since 22 Dec 2026, `-DSTART_SWEEP_ENABLE=0` for the normal start; `drive_wave.c/.h`
   + `drive_sweep_cb()` in `main.c`).** Start 600 kHz = 200 counts by default
   (`START_SWEEP_START_HZ`, overridable with `-D…=650000U`); the 24-count gap
   between the pulses must stay constant (bench note 5, never a fixed percentage). **How it works:** Changing GPT6's frequency glitch-free while

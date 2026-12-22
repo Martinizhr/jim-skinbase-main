@@ -25,7 +25,9 @@ done
 
 # LH/RH waveform arithmetic, including every step of the swept start, for the
 # default start frequency (600 kHz) and for the other bench-tested one (650 kHz).
-for flag in "" "-DSTART_SWEEP_START_HZ=650000U"; do
+# The arithmetic does not depend on START_SWEEP_ENABLE (that switch only selects
+# what main.c does at a start); both settings are compiled here to show it.
+for flag in "" "-DSTART_SWEEP_START_HZ=650000U" "-DSTART_SWEEP_ENABLE=0" "-DSTART_SWEEP_ENABLE=1"; do
   echo "=== swept start, ${flag:-default start frequency} ==="
   "$CC" -std=c99 -Wall -Wextra -Werror $flag -I"$REPO/src" \
         "$REPO/src/drive_wave.c" "$REPO/test/host/test_drive_wave.c" -o "$OUT/w"

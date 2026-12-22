@@ -19,11 +19,13 @@
 
 #include <stdint.h>
 
-/* Build switch of the swept start. DEFAULT OFF, so that the base sequence can be
- * verified on the logic analyser without it. Enable with -DSTART_SWEEP_ENABLE=1
- * (see platformio.ini). */
+/* Build switch of the swept start. DEFAULT ON since 22 December 2026 (owner's
+ * decision, bench note 11): on the joined unit a start with the sweep reached
+ * 1.03 x the settled output on a charged bus, without it 1.50 x. For the normal
+ * start (500 kHz from the first pulse), for comparison only, build with
+ * -DSTART_SWEEP_ENABLE=0 (see platformio.ini). */
 #ifndef START_SWEEP_ENABLE
- #define START_SWEEP_ENABLE      (0)
+ #define START_SWEEP_ENABLE      (1)
 #endif
 
 /* Start frequency; the nearest whole timer count is used. Default 600 kHz =
