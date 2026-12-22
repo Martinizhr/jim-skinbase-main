@@ -72,6 +72,13 @@ Footswitch = a jumper pushed on by hand. Channel map as found: the folder's READ
 | `rec_0245_*`, `rec_0250_*`, `rec_0255_*` | analyser 100 kHz, 02:45 to 03:00 | 9 treatments (20, 50, 100 %, one of 74 s) and 1 discarded press (2.2 s after a stop). Every start: PiEN 100.2 to 101.0 ms after Pi_Footswitch, first pulse 201.7 to 202.8 ms, HVDC 221.7 to 222.8 ms. Every stop: drive, P500 and HVDC off in the same 10 µs sample as Pi_Footswitch; pedal release to drive off 2.1 to 2.9 ms |
 | `rec_0300_*` | analyser 100 kHz, board power off and on | **with the processor not running the pins read P500 high, HVDC high, SD low (= run)**: for 56 to 61 ms at power-off, 6 ms at power-on, and continuously from 03:02:40.35 on (J-Link connected). LH/RH stay low |
 
+## `2026-12-22_sweep-build-c859d80/` — swept-start build flashed, real Pi
+
+| File | Measurement | Result |
+|---|---|---|
+| `boot_reset_2MHz_4s.raw.gz` | UART boot text after a reset | `Build: git c859d80, HV_MONO_FULL_CEILING=0 START_SWEEP_ENABLE=1 START_SWEEP_START_HZ=600000 START_SWEEP_MS=2`. P500 high, HVDC high, SD low during the 79 ms of the reset, with the Pi disconnected |
+| `roll_03*_10MHz_15s.raw.gz` | analyser 10 MHz, four starts with the real Pi | **4 of 4 starts sweep:** first 10 periods 1660 to 1670 ns (599 to 602 kHz), 1742-1746 / 1825-1829 / 1908-1910 / 1992-1994 ns at 0.5 / 1.0 / 1.5 / 2.0 ms, 2000 ns at 2.00 ms, never shorter afterwards, never both high. Sequence times as in the default build. One press 1.8 s after a stop discarded |
+
 ## File formats
 
 - Scope `.csv`: time in s from the trigger (or capture start), then volts at the probe

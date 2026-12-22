@@ -2,6 +2,8 @@
 
 Reply to `bench/FIRMWARE_REQUIREMENTS_RevA.md`, **revision 2** (commit `c4be582` on `origin/bench`), written 14 December 2026 by the firmware-side assistant. Baseline `3ad40f1`, branch `rev-a-transformer`.
 
+**Status (update 13, 22 December 2026): the board now carries the swept-start build, commit `c859d80` (700 mV ceiling, 40 %, 600 to 500 kHz in 2 ms), read back from its own boot line. With the real Pi, 4 of 4 recorded starts sweep: first period 1667 ns, 2000 ns after 2.00 ms. See "Swept-start build on the board" under Verification.**
+
 **Status (update 12, 22 December 2026): the treatments of 02:45 to 02:57 are analysed press by press ("Joined unit, treatments" under Verification): 9 ran, 1 was discarded, all times as specified. New and important: whenever the processor is not running (power-off, power-on, held by the debugger), the pins read P500 high, HVDC high and SD low, which is "HV on, full command, driver enabled". The boot line now carries the git commit and the build switches. The swept-start build is built but NOT flashed yet: the board is part of the joined unit.**
 
 **Status (update 11, 22 December 2026): bench note 7 answered. Joined unit with the real Pi, HV supply mains off: channel map, Pi PWM, PiEN and the start and stop sequence measured; the board runs a default build (700 mV ceiling, no swept start). See "Joined unit, dry run" under Verification. One thing to know before the HV supply is switched on: an interrupted footswitch contact after the drive has started ends the treatment and the following held press is discarded.**
@@ -753,6 +755,34 @@ I do not know why the processor stopped 0.43 s after power came back; nothing wa
 The UART boot text has a third line, for example
 `Build: git e845a13, HV_MONO_FULL_CEILING=0 START_SWEEP_ENABLE=1 START_SWEEP_START_HZ=600000 START_SWEEP_MS=2`.
 The hash is the commit that was built; `+dirty` after it means uncommitted changes (`tools/git_rev.py`). It is printed once, at start-up, so it has to be caught at power-on. Not yet seen on hardware.
+
+### Swept-start build on the board (22 December 2026, 03:15 to 03:27)
+
+**Flashed:** commit `c859d80` built with `-DSTART_SWEEP_ENABLE=1` and nothing else changed. Martin confirmed before the flash that the main board was separated from the RF driver board and the HV supply, all mains off. J-Link: `Programming flash ... Done`, `O.K.`, `Verify successful.` (The first attempts failed because the probe did not answer while the Pi was connected; with the Pi disconnected and the probe replugged it worked at once.)
+
+**Boot line read from the UART after a reset** (`boot_reset_2MHz_4s.raw.gz`):
+
+```
+Rev A sequence: monopolar HV ceiling 700mV (BRING-UP), bipolar 2500mV, mono duty 40.0%, slew 500ms full scale, drive-before-HV 20ms, pause 3000ms, swept start ON (mono, sweep to 500 kHz)
+Build: git c859d80, HV_MONO_FULL_CEILING=0 START_SWEEP_ENABLE=1 START_SWEEP_START_HZ=600000 START_SWEEP_MS=2
+```
+
+In that reset (79 ms, held by the debugger) P500 and HVDC read high and SD low **with the Pi disconnected and, as confirmed, the RF board and HV supply disconnected**. So this pattern comes from the main board itself or from how the analyser reads undriven pins, not from the RF board. Which of the two is not established; a voltmeter or the scope on P014 and P102 during a held reset would settle it.
+
+**Starts with the real Pi and footswitch**, monopolar, slider 20 % (Pi PWM 59.0 %, P500 2.48 %), analyser at 10 MHz in consecutive 15 s files (100 ns per sample; one timer count is 8.3 ns, so single periods read 1600 or 1700 ns and the figures below are means). Whether the RF board and HV supply were connected again for these presses was not recorded on this side.
+
+| # | Start (PC clock) | First 10 periods | at 0.5 ms | at 1.0 ms | at 1.5 ms | at 2.0 ms | at 2.5 ms | 2000 ns reached at | Ran |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---|
+| 1 | 03:25:38.7 | 1660 ns (602 kHz) | 1742 | 1825 | 1908 | 1992 | 1998 | 2.00 ms | 7.28 s |
+| 2 | 03:25:50.7 | 1670 ns (599 kHz) | 1746 | 1829 | 1909 | 1994 | 1996 | 2.00 ms | about 5.6 s (over a file boundary) |
+| 3 | 03:26:06.4 | 1670 ns (599 kHz) | 1744 | 1827 | 1910 | 1992 | 1996 | 2.00 ms | 2.6 to 3.4 s (stop fell between two files) |
+| 4 | 03:26:14.1 | 1660 ns (602 kHz) | 1745 | 1828 | 1908 | 1992 | 1998 | 2.00 ms | 2.22 s |
+
+- **4 of 4 recorded starts sweep.** The expected line is 1667 ns at the start and 2000 ns after 2 ms, i.e. 1750 / 1833 / 1917 ns at 0.5 / 1.0 / 1.5 ms; measured 4 to 9 ns below that, within the resolution. After the sweep the period never falls below 2000 ns again (to the 100 ns resolution).
+- The two outputs were never high together in any file. Pulse widths in the first 3 ms 600 to 900 ns, gaps 100 to 300 ns: at 100 ns per sample this only says "about 200 ns"; the constant gap over a whole sweep was measured at 100 MHz on 15 December (T9) and was not repeated here.
+- The sequence is as in the default build: PiEN 101 ms after Pi_Footswitch, SD 1.8 to 2.9 ms after PiEN, first pulse 99.9 ms after SD, HVDC 20.0 ms after the first pulse; at a stop the drive and HVDC go off within 10 µs of Pi_Footswitch, SD 99.9 ms later.
+- One press (03:25:58.2), 1.83 s after the stop of start 2, was discarded as specified and held 6.6 s without output. The next press, 1.6 s after that release, ran.
+- A start that fell into one of the 0.8 s gaps between files would not show. None is suspected: the levels at each file boundary continue from the file before.
 
 ### Not done, and why
 
