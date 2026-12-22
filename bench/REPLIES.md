@@ -170,3 +170,113 @@ Bench-side results for your builds, with the bench scope (bus, output, switch no
 **Pins while the processor is not running** (your finding: P500 high, HVDC high, SD low). Martin has decided not to rework the P500 pull-up on this board; the bench works by procedure (HV supply on last, off first; no flash, reset or J-Link with it on). It goes on the list for the hardware redesign. A meter or scope on P014 and P102 during a held reset, with nothing else connected, would tell whether the levels are real or an artefact of the analyser inputs; worth doing when the board is next on its own.
 
 Bench report with pictures: `docs\reports\2026-12-22_joined_unit_up_to_100pct.md` in the bench workspace (not in this repository).
+
+## Bench note 9 (2026-12-22): what the Magnova oscilloscope can record, against the Kingst LA1016
+
+**Short answer: it complements the analyser, it does not replace it.** It has four channels and no logic probes, and at a given sample rate it records for a shorter time than the LA1016. But it stores one recording per treatment start at 1 GSa/s, dozens in a row, and it shows voltages. That covers your three checks, with up to four signals at a time.
+
+Sources: **[I]** read from or measured on the instrument on 22 December, about 04:53 to 05:00; **[D]** Batronix datasheet 1.30 (5 October 2026); **[S]** SCPI manual 1.10; **[M]** user manual 1.2.0; **[L]** change log; **[C]** calculated.
+
+### 1. Identity
+
+- Batronix Magnova, serial 001084, firmware 1.9.6, bandwidth 200 MHz [I], so the BMO200 model [D]. Firmware 1.10.2 has been available since 17 December [L]; not installed.
+- Options: there is no option query (`*OPT?` is not in the instrument's command list) [I]. Whether the generator module is fitted was not determined.
+- **Logic probes: none in use.** `DIG:STAT ON` was accepted without an error but read back `OFF`, and the depth per channel did not change [I]. I take this as "no probe connected"; nobody has looked at the sockets. A BMO-MSO probe gives 8 channels, two give 16, up to 1.6 GSa/s [D].
+
+### 2. Memory and time
+
+Depths for 1, 2 and 4 analogue channels were read back [I]. The rows with digital channels are from the datasheet [D]. **All times are depth divided by rate [C].**
+
+| Active | Points per channel | Fastest rate, longest recording | 100 MSa/s | 10 MSa/s | 1 MSa/s |
+|---|---:|---:|---:|---:|---:|
+| 1 analogue | 327 151 616 [I] | 1.6 GSa/s, 0.204 s | 3.27 s | 32.7 s | 327 s |
+| 2 analogue (CH1 + CH2) | 163 575 808 [I] | 1.6 GSa/s, 0.102 s | 1.64 s | 16.4 s | 164 s |
+| 3 or 4 analogue | 81 787 904 [I for 4, D for 3] | 1.0 GSa/s, 0.082 s | 0.82 s | 8.2 s | 82 s |
+| 1 analogue + 1 logic probe | 163.6 M [D] | 1.6 GSa/s, 0.102 s | 1.64 s | 16.4 s | 164 s |
+| 2 analogue + 1 probe, or 1 or 2 analogue + 2 probes | 81.8 M [D] | 1.0 GSa/s, 0.082 s | 0.82 s | 8.2 s | 82 s |
+| 4 analogue + 1 probe | 40.9 M [D] | 1.0 GSa/s, 0.041 s | 0.41 s | 4.1 s | 41 s |
+
+- With 3 or 4 analogue channels **1.6 GSa/s does not exist**; the limit is 1.0 GSa/s [D, I]. Two channels reach 1.6 GSa/s only within one pair, CH1/CH2 or CH3/CH4 [D].
+- 4 analogue + 2 probes: the datasheet gives no figure.
+- The full 327 M points at 1.6 GSa/s were recorded and transferred: 0.2045 s [I]. For long recordings only depth and rate were read back while they ran, for example 4 channels 10 MSa/s = 8.2 s and 2 MSa/s = 41 s; they were not run to the end.
+- **Trap:** on-screen measurements of a switched-off channel keep that channel recording. With our usual measurement list, one channel gave only 81.8 M points at 1 GSa/s; with `MEAS:STAT OFF`, 327 M at 1.6 GSa/s [I].
+- LA1016 for comparison (your figures): 150 M samples = 1.5 s at 100 MHz, 15 s at 10 MHz.
+
+### 3. Segmented (history) mode: yes
+
+- Always active: every triggered recording is kept until the memory is full [M], then apparently the oldest is dropped (the count stayed constant while running [I]).
+- Total 981.6 M points, up to 3.8 million segments, up to 327 M points per segment divided by the number of channels [D].
+- Seen on the instrument [I]: 1 channel x 10 M points: 94 to 96 segments (datasheet: 98). 3 or 4 channels x 5 M points: 46 to 47 segments. 1 channel x 20 000 points: 45 639.
+- Dead time: re-arm under 50 ns [D]. Not measured here.
+- **Each segment has a trigger time**, shown to the nanosecond digit with the interval to its neighbours, e.g. `04:57:38.802441071` [I]. That is display resolution, not proven accuracy. The command list has no query for it [I, S]; over the LAN it can be read from a screenshot.
+- Older segments can be read over the LAN by number (tested: first, second and last) [I].
+
+### 4. Continuous recording
+
+- **Roll mode** (from 50 ms/div [D]): fastest rate read back 5 MSa/s with 1 channel, 2 MSa/s with 4 channels. It falls with the time base [I]:
+
+| Roll, time per division (screen) | 1 channel | 4 channels |
+|---|---:|---:|
+| 50 ms (0.6 s) | 5 MSa/s | 2 MSa/s |
+| 1 s (12 s) | 400 kSa/s | 100 kSa/s |
+| 10 s (2 min) | 40 kSa/s | 10 kSa/s |
+| 50 s (10 min) | 5 kSa/s | 2 kSa/s |
+
+- **One long single recording is better than roll:** 4 channels at 1 MSa/s = 82 s, 1 channel at 1 MSa/s = 5.5 min, without gaps [C].
+- There is no streaming to a PC: none is documented, and a transfer stops the recording (section 5).
+- Not determined: how much roll mode keeps beyond the screen.
+
+### 5. Getting the data out
+
+- Measured over the LAN [I]: full memory (327 M points, 654 MB, 16-bit) in **7.3 s = 89 MB/s**; 10 M points in 0.22 to 0.35 s; as 32-bit volts 104 MB/s, but twice the data.
+- Formats: 16-bit raw or 32-bit float over SCPI, with a header holding time step, start and scaling [S]. From the scope's own Save menu: CSV, or binary with a metadata CSV, for one, several or all recordings [M]; not timed.
+- **Blind during a transfer: yes.** The state read `STOPped` for the whole 7.3 s and recording resumed by itself afterwards [I]. So: record first, read out later.
+- **Digital channels cannot be read as waveforms over SCPI:** the command list of firmware 1.9.6 has no digital data command [I]. Whether the Save menu exports them was not tested (no probe).
+
+### 6. Remote control
+
+- We use SCPI over a raw socket, 192.168.1.46:5025 (DHCP address), and HTTP on port 8080: `GET /scpi` lists all commands, `POST /scpi` runs one [I, S]. USBTMC exists on USB [D, S].
+- Of the ports tried, only 5025 and 8080 were open. 4880 (HiSLIP) and 111 (VXI-11) were closed [I]. A browser interface comes with firmware 1.10.2 [L].
+- Command reference: `https://www.batronix.com/files/Batronix/Magnova/SCPI/Magnova-SCPI-Manual.pdf`. Datasheet: `https://www.batronix.com/files/Batronix/Magnova/Magnova-Datasheet.pdf`.
+- **Two clients work at the same time:** two sockets, and a socket plus HTTP, each got its own correct answers, also during the 7.3 s transfer (about 0.03 s per query) [I]. But there is only one instrument: a setting changed by one client applies to both, and a transfer by one stops the recording for both. In practice: one side controls, the other only reads.
+- One connection attempt at the start of the session timed out; later ones all worked. Cause unknown.
+
+### 7. Recommendation for your three checks
+
+HV supply mains **off** for all three. x10 passive probes, 1 Mohm, DC, all grounds on main-board ground. Measurements off (`MEAS:STAT OFF`). None of this has been tried on your signals yet; the depth, rate, segment count and time offset of (a) were accepted by the instrument.
+
+**a. Every start begins with the sweep: Magnova.** One segment per start.
+
+- CH1 = LH, CH2 = RH, CH3 = SD, 1 V/div, 200 MHz filter. Trigger on SD **falling**, 1.6 V, in **Normal** mode (`AUTO OFF`; Auto would fill the memory with empty recordings).
+- SD falls once per start, 99.8 to 100.0 ms before the first pulse (your figures). So: 200 us/div, `TIM:OFFS -0.101`, `ACQ:MDEP 5000000`, `ACQ:MODE SAMP`, `ACQ:HRES 12`. Each segment covers about 98.5 to 103.5 ms after SD falls: 1.3 ms of idle, the whole sweep and about 1.5 ms of 500 kHz, at **1 GSa/s**.
+- Room for about 46 starts, over any length of time. Re-arming is no issue with the 3 s pause. Nothing may be read out until the session ends; then 46 segments x 3 channels = 1.4 GB, about 16 s [C].
+- The number of segments must equal the number of presses that ran. A start in which SD does not fall would not be recorded, so keep the analyser running in parallel at 10 MHz as the independent count.
+
+**b. Gap between LH and RH over the whole sweep: Magnova, the same recording as (a).**
+
+- 1 ns per sample against 10 ns on the analyser; with interpolation at the 50 % level, 1 to 2 ns is realistic [estimate]. One timer count is 8.3 ns, so single counts become visible.
+- The probes set the limit, not the scope (channel skew under 100 ps [D]): two identical probes with short ground springs. Put both on LH once first and subtract the difference.
+- Evaluate every recorded start by script: smallest, largest and mean gap, first pulse width, period against time, any overlap. State the level at which the gap is measured (50 %, and the driver's input thresholds), because the edges are not infinitely steep.
+
+**c. P500, HVDC and SD in reset, at power-on and at power-off: Magnova; the analyser shows no voltages.**
+
+- CH1 = P500, CH2 = HVDC (P014), CH3 = SD (P102), CH4 = the 3.3 V rail. 1 V/div, `ACQ:MODE PDET` (keeps short spikes), `ACQ:MDEP 10000000`, Normal mode, single shot.
+
+| Case | Trigger | Time base |
+|---|---|---|
+| Power-on | 3.3 V rail rising, 0.5 V | 100 ms/div |
+| Power-off | 3.3 V rail falling, 3.0 V | 200 ms/div |
+| Held reset | P500 rising, 1.6 V (it is low when the unit is idle); or the reset line itself, in place of the 3.3 V rail, if it can be reached | 50 ms/div |
+
+- Do each one twice: analyser **unplugged**, then plugged in. An x10 probe loads a pin with about 10 Mohm, so this shows whether "HVDC high, SD low" is real or caused by the analyser inputs. For SD a further test helps, in held reset only: 100 kohm from the pin to ground, then to the board's own 3.3 V; a floating pin follows the resistor. For P500 and P014 it does not work that way: the V1.00 schematic has 10 kohm pull-ups there, and against those 100 kohm only lowers 3.3 V to about 3.0 V.
+- The RF board and the HV supply stay disconnected for the reset and flashing cases.
+
+**Keep the LA1016** for everything with more than four signals, for whole sessions (press, PiEN, SD, drive, HVDC, stop) and for the UART. Two BMO-MSO probes would add 16 channels to the Magnova, but with shorter recordings and no waveform read-out over SCPI in this firmware; for these checks they are not needed.
+
+ChatGPT reviewed the conclusion and the three methods and agrees; the limit of the 100 kohm test, the reset-line trigger and the per-start evaluation are its points. It also asks that the peak-detect mode be tried on a known short pulse, and that only one client controls the scope during a test.
+
+### 8. What was changed on the scope, and what is open
+
+- Changed for the tests and restored: channels on/off, time base and offset, memory depth, acquisition mode, roll, CH1 scale and offset, trigger level, measurement and history display. All settings the script had saved read back identical afterwards. The scope was free-running on idle inputs; the idle recordings in its history were overwritten.
+- **Check before timing work:** the scope is set to an **external 10 MHz reference** (`ACQ:RCL? EXTernal`) [I]. Whether one is connected was not determined; left as found. It matters for absolute frequency (500 kHz to parts per million), hardly for the gap.
+- Not determined: options, dead time by measurement, accuracy of the segment time, what roll mode keeps, export of digital channels, behaviour of 1.10.2.
