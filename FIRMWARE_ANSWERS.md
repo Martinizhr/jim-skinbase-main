@@ -725,7 +725,7 @@ Same setup, channels and build as the dry run above. Four consecutive analyser r
 | 8 | 02:56:41.33 | 20 % | 59.0 % | 101.0 ms | 202.8 ms | 222.7 ms | 2.46 % | 6.02 s | 02:56:47.57 | 2.25 ms | |
 | 9 | 02:56:51.22 | 20 % | 59.0 % | 100.2 ms | 202.0 ms | 222.0 ms | 2.49 % | 5.48 s | 02:56:56.92 | 2.50 ms | |
 
-- **Start, all 9:** the footswitch input goes low 19.1 to 19.5 ms before Pi_Footswitch (debounce); SD goes low 1.5 to 2.4 ms after PiEN; first pulse 99.8 to 99.9 ms after SD; HVDC 20.0 ms after the first pulse. From the pedal to the first pulse: 221 to 222 ms, of which 100 ms are the Pi.
+- **Start, all 9:** the footswitch input goes low 19.1 to 19.5 ms before Pi_Footswitch (debounce); SD goes low 1.5 to 2.4 ms after PiEN; first pulse 99.8 to 100.0 ms after SD; HVDC 20.0 ms after the first pulse. From the pedal to the first pulse: 221 to 222 ms, of which 100 ms are the Pi.
 - **Stop, all 9:** the last drive sample, the last P500 pulse and HVDC low are in the same 10 µs sample as Pi_Footswitch going high (P500 and HVDC within 0.02 ms; once the last drive sample is 0.04 ms earlier, which is the 100 kHz sampling of an 800 ns pulse). SD goes high 99.8 to 100.0 ms later, PiEN low 100.4 to 101.1 ms later. **Pedal release to drive off: 2.1 to 2.9 ms** (the release debounce, nominally 3 ms).
 - **Press 2 was discarded, as specified.** It began 2.17 s after the stop of press 1, inside the 3 s restart pause, and was held for 2.3 s. No SD, no pulse, no HVDC. The Pi raised PiEN and sent its PWM as for any press.
 - Presses 7, 8 and 9 began 4.9 s, 3.5 s and 3.7 s after the previous stop and all ran. Press 7 is the shortest interval that started a treatment.
