@@ -27,12 +27,15 @@ address `0x00000000`. There is no bootloader — this is the whole application.
 - How to tell it is on a board: the UART boot text (115200-8N1) contains
   `monopolar HV ceiling 5000mV (FULL)` and
   `Build: git 2c93180, HV_MONO_FULL_CEILING=1 START_SWEEP_ENABLE=1 START_SWEEP_START_HZ=600000 START_SWEEP_MS=2`.
+  The boot text is sent once, at power-on or reset. At any later time the status line
+  (every 0.28 s) shows `CEIL=5000mV`.
 - OFS record at `0x0400`: `FFFFFFFF FFFDFFFF`, checked in both files.
 
 ## Original transformer: `firmware.hex`, `firmware.srec`
 
-**`firmware.hex` and `firmware.srec` are the July 2026 firmware for the original
-transformer. They must not be used with the Rev A transformer.**
+**`firmware.hex` and `firmware.srec` are the July 2026 firmware with the duty table
+for the original transformer. They must not be used with the Rev A transformer.**
+The hand-off files for Rev A are the two `skinbase_main_RevA_5V0_sweep` files above.
 
 Both are generated from the linked ELF:
 

@@ -2,6 +2,8 @@
 
 Reply to `bench/FIRMWARE_REQUIREMENTS_RevA.md`, **revision 2** (commit `c4be582` on `origin/bench`), written 14 December 2026 by the firmware-side assistant. Baseline `3ad40f1`, branch `rev-a-transformer`.
 
+**Status (update 16, 22 December 2026, 05:40): bench note 10 answered. The customer hand-off files `firmware/skinbase_main_RevA_5V0_sweep.hex` and `.srec` are committed (`474d477`), byte for byte the image that was flashed and measured. Two points in the flashing instructions for the customer are wrong and several are missing, most importantly: a standard J-Link does not power the board. See "Release files for the customer" under Verification.**
+
 **Status (update 15, 22 December 2026, 04:40): ten treatments recorded with the full-ceiling build `2c93180`, slider 20 to 100 %. P500 settles at 17.8 / 47.8 / 97.8 % for slider 20 / 50 / 100 %, as expected. No discarded press, no early stop; start and stop times as before. See "Treatments with the full ceiling" under Verification.**
 
 **Status (update 14, 22 December 2026, 03:45): THE BOARD NOW CARRIES THE FULL MONOPOLAR CEILING (5000 mV) with the swept start, commit `2c93180`, read back from its boot line. Owner's decision (Martin, 22 December), taken with the condition of bench reply O11 still open: 40 % duty is measured only up to 150 V of bus. No treatment has been run or recorded with this build yet. See "Full-ceiling build on the board" under Verification.**
@@ -833,6 +835,59 @@ Real Pi and footswitch, monopolar, analyser at 100 kHz in consecutive 300 s file
 - Treatments 5 and 7 run over a change of file; HVDC is high at the end of one file and at the start of the next, with 8 to 15 ms not recorded in between.
 - The footswitch input shows a few edges shorter than the debounce at some releases (four within 10 µs at the release of treatment 2, for example). None reached Pi_Footswitch.
 - No mode change, no power interruption, Pi_Temp_OS low throughout.
+
+### Release files for the customer (answer to bench note 10, 22 December 2026)
+
+**Files, commit `474d477` on `rev-a-transformer`:**
+
+| File | SHA-256 |
+|---|---|
+| `firmware/skinbase_main_RevA_5V0_sweep.hex` | `0b8ded0ef3d8ba94e9f5381be1edf7f3ec695d37f82050173807851a9c90fabf` |
+| `firmware/skinbase_main_RevA_5V0_sweep.srec` | `251e7673051a352e69144eb436b593a8ea08c7b448d12929d5601133dc74ae04` |
+
+- **Source and flags:** commit `2c93180`, `-DSTART_SWEEP_ENABLE=1 -DHV_MONO_FULL_CEILING=1` (given as `PLATFORMIO_BUILD_FLAGS`), nothing else changed. Since `2c93180` only documents, recordings, analysis scripts and these files have been committed; no source file.
+- **Not rebuilt, on purpose.** Both files were made with `objcopy` (as in `firmware/README.md`) from the ELF of the build of 03:39 on 22 December, the one that was flashed and ran the ten full-ceiling treatments. Converted back to binary, each file is byte for byte the image that was flashed. A rebuild at the present head would be the same code but would print another hash in the boot line than the board that was tested.
+- **Option record at `0x0400`:** `FFFFFFFF FFFDFFFF` in both files (line 65 of the `.hex`, line 66 of the `.srec`).
+- **Boot text of this build**, as read from the board:
+
+```
+RA6T1 debug console (SCI2 @ 115200) up
+Rev A sequence: monopolar HV ceiling 5000mV (FULL), bipolar 2500mV, mono duty 40.0%, slew 500ms full scale, drive-before-HV 20ms, pause 3000ms, swept start ON (mono, sweep to 500 kHz)
+Build: git 2c93180, HV_MONO_FULL_CEILING=1 START_SWEEP_ENABLE=1 START_SWEEP_START_HZ=600000 START_SWEEP_MS=2
+```
+
+- `firmware/firmware.hex` and `firmware.srec` are left in place; `firmware/README.md` says they are the July 2026 firmware with the duty table for the original transformer and must not be used with the Rev A transformer, names the two new files as the Rev A hand-off files and gives the boot text.
+
+#### The flashing instructions for the customer: what is wrong or missing
+
+**Wrong**
+
+1. **"The main board is not powered from anything else while the J-Link is connected (the J-Link feeds it through its 3.3 V pin)."** That is true of the probe on Martin's bench and probably not of the customer's. On a standard SEGGER J-Link pin 1 (VTref) is an input that only measures the target's voltage; it does not supply it. Ours does supply 3.3 V there (measured 15 December), which is why our rule exists. With a standard probe and an unpowered board the programmer reports no target voltage and nothing is flashed. The instruction has to cover both cases: *the main board needs its 3.3 V during programming. If the probe shows a target voltage of about 3.3 V with the board's own supply off, the probe is feeding the board: leave the board's supply off and unplug the probe before the board is powered from its supply. If it shows 0 V, power the main board from its own supply, with the RF driver board and the HV supply still disconnected.* The same holds for a Renesas E2 or E2 Lite, where supplying the target is a setting.
+2. **"The boot text must end with `HV_MONO_FULL_CEILING=1 START_SWEEP_ENABLE=1`."** It does not end with it. The line is `Build: git 2c93180, HV_MONO_FULL_CEILING=1 START_SWEEP_ENABLE=1 START_SWEEP_START_HZ=600000 START_SWEEP_MS=2`, and status lines follow it every 0.28 s. Ask for the line to **contain** `git 2c93180`, `HV_MONO_FULL_CEILING=1` and `START_SWEEP_ENABLE=1`.
+
+**Missing**
+
+3. **The boot text is sent once, at power-on or reset.** The terminal must be connected and open before the board is powered, or the text is missed. What can be checked at any time is the status line: it must show `CEIL=5000mV`, and at idle `SD=1 HVDC=0 drv=0`. (The status line does not show the sweep or the commit.)
+4. **The UART settings and levels:** 115200 baud, 8 data bits, no parity, 1 stop bit; the connector carries RS-232 levels (through the TRS3232 on the board), not 3.3 V logic. A 3.3 V USB-serial adapter must not be connected there.
+5. **The programmer settings:** device `R7FA6T1AD`, interface SWD, speed 1000 kHz (4 MHz was unreliable on this board). Wiring: SWDIO to P108, SWCLK to P300, GND, VTref to 3.3 V.
+6. **Verify, and what to do if it fails.** The programmer must report a successful verify. On 22 December one of two attempts ended with a communication timeout and a failed verify; the repeat succeeded. After a failed attempt the flash content is undefined: repeat until the verify passes, and do not reconnect the RF board or the HV supply before that.
+7. **Why the disconnection matters, in one sentence, so that it is not skipped:** while the processor is halted or in reset, which is the whole time of programming, the lines to the HV supply read "enabled, full command" (P500 and HVDC high, SD low; our measurement, cause not yet established).
+8. **Check the files before flashing:** the SHA-256 values above.
+9. **Programmer options:** `.hex` and `.srec` carry their addresses, so no start address is entered (`0x00000000` is only needed for a raw `.bin`). In Renesas Flash Programmer leave ID code and security settings untouched; the image contains the option bytes at `0x0400` and nothing else has to be set.
+10. **A first check before the HV supply goes back on:** after reconnecting everything except the HV supply's mains, one press at a low slider value should show the Pi's normal reaction and, on the UART, `SEQ=RUN ... CEIL=5000mV`; then the HV supply.
+
+**Not about flashing, but the customer should know it with this file**
+
+- The firmware does not limit the length of a treatment. Bench note 8: at slider 100 % the inductor L1 went from 35.5 to 119.2 °C in about 58 s. With the full ceiling the customer can do the same.
+- The swept start of this exact build (`2c93180`) was not measured on the analyser at high resolution; it was measured at 10 MHz with `c859d80`, which differs only in the ceiling switch. The bench's own result for `2c93180` (starts never above 1.01 x the settled output) is the evidence that it works in this build.
+- Not tested with any Rev A build: bipolar mode; Pi PWM removed, PiEN dropped or mode changed during a treatment (T6); reset with the pedal held (T7).
+
+#### Bench note 8, items for the firmware side
+
+- Item 1 (press-by-press analysis of the full-ceiling presses): done at `e9258cc`; the 100 % press at 04:27:22.95 ran 30.92 s.
+- Item 2 (swept start as the default of the branch): **not done yet.** It changes what a plain `pio run` builds, so I will do it as its own step with the PC test and a new boot-line check, when Martin says so. The release files above do not depend on it.
+- Item 3: the ceiling stays a build switch; default unchanged.
+- Item 4: agreed, those are open (T6, T7, a stop at 100 MHz, bipolar).
 
 ### Not done, and why
 
