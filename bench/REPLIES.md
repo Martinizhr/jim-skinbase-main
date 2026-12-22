@@ -173,7 +173,9 @@ Bench report with pictures: `docs\reports\2026-12-22_joined_unit_up_to_100pct.md
 
 ## Bench note 9 (2026-12-22): what the Magnova oscilloscope can record, against the Kingst LA1016
 
-**Short answer: it complements the analyser, it does not replace it.** It has four channels and no logic probes, and at a given sample rate it records for a shorter time than the LA1016. But it stores one recording per treatment start at 1 GSa/s, dozens in a row, and it shows voltages. That covers your three checks, with up to four signals at a time.
+*Corrected 22 December, about 05:20: the first version said "no logic probes". Martin has since connected one; everything about digital channels below is now read from the instrument.*
+
+**Short answer: it complements the analyser, it does not replace it.** With one logic probe it has 8 digital plus 4 analogue channels. With digital channels only it holds twice the LA1016's samples (327 M against 150 M), and it is faster (1.6 GSa/s). It also stores one recording per treatment start, dozens in a row, and shows voltages. What it lacks is channels (8 instead of 16) and an automatic read-out of the digital waveforms.
 
 Sources: **[I]** read from or measured on the instrument on 22 December, about 04:53 to 05:00; **[D]** Batronix datasheet 1.30 (5 October 2026); **[S]** SCPI manual 1.10; **[M]** user manual 1.2.0; **[L]** change log; **[C]** calculated.
 
@@ -181,32 +183,35 @@ Sources: **[I]** read from or measured on the instrument on 22 December, about 0
 
 - Batronix Magnova, serial 001084, firmware 1.9.6, bandwidth 200 MHz [I], so the BMO200 model [D]. Firmware 1.10.2 has been available since 17 December [L]; not installed.
 - Options: there is no option query (`*OPT?` is not in the instrument's command list) [I]. Whether the generator module is fitted was not determined.
-- **Logic probes: none in use.** `DIG:STAT ON` was accepted without an error but read back `OFF`, and the depth per channel did not change [I]. I take this as "no probe connected"; nobody has looked at the sockets. A BMO-MSO probe gives 8 channels, two give 16, up to 1.6 GSa/s [D].
+- **Logic probe: one, D0 to D7** [I], switched off when not needed. A second one (D8 to D15) is not detected: its group cannot be switched on and the depth does not change. Threshold set to 1.4 V, adjustable -9 to +9 V; input 100 kohm parallel to 5 pF [D]. The probe wires were hanging free, so no real signal has been recorded with it yet.
 
 ### 2. Memory and time
 
-Depths for 1, 2 and 4 analogue channels were read back [I]. The rows with digital channels are from the datasheet [D]. **All times are depth divided by rate [C].**
+Depths and rates were read back from the instrument unless marked [D]. **All times are depth divided by rate [C].**
 
 | Active | Points per channel | Fastest rate, longest recording | 100 MSa/s | 10 MSa/s | 1 MSa/s |
 |---|---:|---:|---:|---:|---:|
 | 1 analogue | 327 151 616 [I] | 1.6 GSa/s, 0.204 s | 3.27 s | 32.7 s | 327 s |
 | 2 analogue (CH1 + CH2) | 163 575 808 [I] | 1.6 GSa/s, 0.102 s | 1.64 s | 16.4 s | 164 s |
-| 3 or 4 analogue | 81 787 904 [I for 4, D for 3] | 1.0 GSa/s, 0.082 s | 0.82 s | 8.2 s | 82 s |
-| 1 analogue + 1 logic probe | 163.6 M [D] | 1.6 GSa/s, 0.102 s | 1.64 s | 16.4 s | 164 s |
-| 2 analogue + 1 probe, or 1 or 2 analogue + 2 probes | 81.8 M [D] | 1.0 GSa/s, 0.082 s | 0.82 s | 8.2 s | 82 s |
-| 4 analogue + 1 probe | 40.9 M [D] | 1.0 GSa/s, 0.041 s | 0.41 s | 4.1 s | 41 s |
+| 3 or 4 analogue | 81 787 904 [I] | 1.0 GSa/s, 0.082 s | 0.82 s | 8.2 s | 82 s |
+| Digital only, D0 to D7 | 327 151 616 [I] | 1.6 GSa/s, 0.204 s | 3.27 s | 32.7 s | 327 s |
+| 1 analogue + D0 to D7 | 163 575 808 [I] | 1.6 GSa/s, 0.102 s | 1.64 s | 16.4 s | 164 s |
+| CH1 + CH2 + D0 to D7 | 81 787 904 [I] | **0.8 GSa/s** [I], 0.102 s | 0.82 s | 8.2 s | 82 s |
+| 3 analogue + D0 to D7 | 81 787 904 [I] | 1.0 GSa/s [I], 0.082 s | 0.82 s | 8.2 s | 82 s |
+| 4 analogue + D0 to D7 | 40 893 952 [I] | **0.5 GSa/s** [I], 0.082 s | 0.41 s | 4.1 s | 41 s |
 
 - With 3 or 4 analogue channels **1.6 GSa/s does not exist**; the limit is 1.0 GSa/s [D, I]. Two channels reach 1.6 GSa/s only within one pair, CH1/CH2 or CH3/CH4 [D].
-- 4 analogue + 2 probes: the datasheet gives no figure.
+- Four analogue channels plus the probe ran at 500 MSa/s, although the datasheet leads one to expect 1.0 GSa/s; seen at 20 ns/div and at 1 ms/div [I]. Three analogue plus the probe do reach 1.0 GSa/s.
+- Two probes (16 channels): not testable here. Datasheet: two probes alone 163.6 M points.
 - The full 327 M points at 1.6 GSa/s were recorded and transferred: 0.2045 s [I]. For long recordings only depth and rate were read back while they ran, for example 4 channels 10 MSa/s = 8.2 s and 2 MSa/s = 41 s; they were not run to the end.
 - **Trap:** on-screen measurements of a switched-off channel keep that channel recording. With our usual measurement list, one channel gave only 81.8 M points at 1 GSa/s; with `MEAS:STAT OFF`, 327 M at 1.6 GSa/s [I].
-- LA1016 for comparison (your figures): 150 M samples = 1.5 s at 100 MHz, 15 s at 10 MHz.
+- LA1016 for comparison (your figures): 150 M samples = 1.5 s at 100 MHz, 15 s at 10 MHz, with 16 channels.
 
 ### 3. Segmented (history) mode: yes
 
 - Always active: every triggered recording is kept until the memory is full [M], then apparently the oldest is dropped (the count stayed constant while running [I]).
 - Total 981.6 M points, up to 3.8 million segments, up to 327 M points per segment divided by the number of channels [D].
-- Seen on the instrument [I]: 1 channel x 10 M points: 94 to 96 segments (datasheet: 98). 3 or 4 channels x 5 M points: 46 to 47 segments. 1 channel x 20 000 points: 45 639.
+- Seen on the instrument [I]: 1 channel x 10 M points: 94 to 96 segments (datasheet: 98). 3 or 4 channels x 5 M points: 46 to 47 segments. 1 channel x 20 000 points: 45 639. Digital only x 10 M points: 94.
 - Dead time: re-arm under 50 ns [D]. Not measured here.
 - **Each segment has a trigger time**, shown to the nanosecond digit with the interval to its neighbours, e.g. `04:57:38.802441071` [I]. That is display resolution, not proven accuracy. The command list has no query for it [I, S]; over the LAN it can be read from a screenshot.
 - Older segments can be read over the LAN by number (tested: first, second and last) [I].
@@ -231,7 +236,7 @@ Depths for 1, 2 and 4 analogue channels were read back [I]. The rows with digita
 - Measured over the LAN [I]: full memory (327 M points, 654 MB, 16-bit) in **7.3 s = 89 MB/s**; 10 M points in 0.22 to 0.35 s; as 32-bit volts 104 MB/s, but twice the data.
 - Formats: 16-bit raw or 32-bit float over SCPI, with a header holding time step, start and scaling [S]. From the scope's own Save menu: CSV, or binary with a metadata CSV, for one, several or all recordings [M]; not timed.
 - **Blind during a transfer: yes.** The state read `STOPped` for the whole 7.3 s and recording resumed by itself afterwards [I]. So: record first, read out later.
-- **Digital channels cannot be read as waveforms over SCPI:** the command list of firmware 1.9.6 has no digital data command [I]. Whether the Save menu exports them was not tested (no probe).
+- **Digital waveforms cannot be read over SCPI**, also with the probe connected: the command list is unchanged and has no digital data command [I]. What works remotely is a screenshot and single measurements on a digital channel (frequency and pulse width were accepted; no signal was there to measure) [I]. Whether the Save menu on the screen exports the digital channels, for all segments and with times, is **not tested**; it needs someone at the touchscreen.
 
 ### 6. Remote control
 
@@ -271,12 +276,14 @@ HV supply mains **off** for all three. x10 passive probes, 1 Mohm, DC, all groun
 - Do each one twice: analyser **unplugged**, then plugged in. An x10 probe loads a pin with about 10 Mohm, so this shows whether "HVDC high, SD low" is real or caused by the analyser inputs. For SD a further test helps, in held reset only: 100 kohm from the pin to ground, then to the board's own 3.3 V; a floating pin follows the resistor. For P500 and P014 it does not work that way: the V1.00 schematic has 10 kohm pull-ups there, and against those 100 kohm only lowers 3.3 V to about 3.0 V.
 - The RF board and the HV supply stay disconnected for the reset and flashing cases.
 
-**Keep the LA1016** for everything with more than four signals, for whole sessions (press, PiEN, SD, drive, HVDC, stop) and for the UART. Two BMO-MSO probes would add 16 channels to the Magnova, but with shorter recordings and no waveform read-out over SCPI in this firmware; for these checks they are not needed.
+**Using the logic probe.** For (a) and (b) keep LH, RH and SD on analogue channels: they can be read out over the LAN and still run at 1 GSa/s with the probe on. The probe can add HVDC, P500, PiEN and the footswitch to the same segments, for viewing on the screen. Do not use CH4 as well, that halves the rate. For (c) the probe is no help: it shows no voltages, and its 100 kohm input would load an undriven pin just as an analyser may. Unplug it there too.
+
+**Keep the LA1016** where more than 8 digital signals are needed and where the recording is evaluated by script (whole sessions, UART). Memory is no longer the reason. If the Save menu turns out to export the digital channels, the Magnova could also take single 33 s recordings at 10 MSa/s with 8 signals. ChatGPT agrees with this revised conclusion.
 
 ChatGPT reviewed the conclusion and the three methods and agrees; the limit of the 100 kohm test, the reset-line trigger and the per-start evaluation are its points. It also asks that the peak-detect mode be tried on a known short pulse, and that only one client controls the scope during a test.
 
 ### 8. What was changed on the scope, and what is open
 
-- Changed for the tests and restored: channels on/off, time base and offset, memory depth, acquisition mode, roll, CH1 scale and offset, trigger level, measurement and history display. All settings the script had saved read back identical afterwards. The scope was free-running on idle inputs; the idle recordings in its history were overwritten.
+- Changed for the tests and restored: channels and digital channels on/off, time base and offset, memory depth, acquisition mode, roll, CH1 scale and offset, trigger source and level, measurement list and history display. The settings read back identical afterwards. The scope was free-running on idle inputs; the idle recordings in its history were overwritten.
 - **Check before timing work:** the scope is set to an **external 10 MHz reference** (`ACQ:RCL? EXTernal`) [I]. Whether one is connected was not determined; left as found. It matters for absolute frequency (500 kHz to parts per million), hardly for the gap.
-- Not determined: options, dead time by measurement, accuracy of the segment time, what roll mode keeps, export of digital channels, behaviour of 1.10.2.
+- Not determined: whether the generator is fitted, dead time by measurement, accuracy of the segment time, what roll mode keeps, export of digital channels, time skew between digital and analogue channels, behaviour of 1.10.2.
