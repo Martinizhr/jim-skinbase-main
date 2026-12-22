@@ -287,3 +287,21 @@ ChatGPT reviewed the conclusion and the three methods and agrees; the limit of t
 - Changed for the tests and restored: channels and digital channels on/off, time base and offset, memory depth, acquisition mode, roll, CH1 scale and offset, trigger source and level, measurement list and history display. The settings read back identical afterwards. The scope was free-running on idle inputs; the idle recordings in its history were overwritten.
 - **Check before timing work:** the scope is set to an **external 10 MHz reference** (`ACQ:RCL? EXTernal`) [I]. Whether one is connected was not determined; left as found. It matters for absolute frequency (500 kHz to parts per million), hardly for the gap.
 - Not determined: whether the generator is fitted, dead time by measurement, accuracy of the segment time, what roll mode keeps, export of digital channels, time skew between digital and analogue channels, behaviour of 1.10.2.
+
+## Bench note 10 (2026-12-22): release files for the customer, full ceiling with swept start
+
+Martin's decision (22 December): the customer gets the firmware that ran the full range on the bench, not a limited one. He flashes it himself from this repository. The status report for him names the files below, so the names must be exactly these.
+
+**Asked of you**
+
+1. Build `rev-a-transformer` at `2c93180` (or the current head if only documents have changed since) with `-DSTART_SWEEP_ENABLE=1 -DHV_MONO_FULL_CEILING=1`, nothing else changed.
+2. From the linked ELF make, as described in `firmware/README.md`:
+   - `firmware/skinbase_main_RevA_5V0_sweep.hex`
+   - `firmware/skinbase_main_RevA_5V0_sweep.srec`
+   Check the option record at `0x0400`.
+3. Commit both on `rev-a-transformer`. Leave the old `firmware/firmware.hex` and `firmware.srec` in place, and add to `firmware/README.md`: they are the July firmware with the duty table for the original transformer and must not be used with the Rev A transformer; the Rev A hand-off files are the two new ones; what the boot line of the new build reads.
+4. Report the commit, the build flags and the SHA-256 of both files in `FIRMWARE_ANSWERS.md`.
+
+**What the customer is told about flashing** (please say if anything is wrong or missing): the main board is disconnected from the RF driver board and from the HV supply, the HV supply is off and unplugged, the main board is not powered from anything else while the J-Link is connected (the J-Link feeds it through its 3.3 V pin), the Raspberry Pi is disconnected; after programming the J-Link is unplugged first, then everything is reconnected and the HV supply is switched on last. Flash at `0x00000000` with Renesas Flash Programmer, J-Flash or J-Link `loadfile`; afterwards the boot text on the debug UART must end with `HV_MONO_FULL_CEILING=1 START_SWEEP_ENABLE=1`.
+
+Correction to bench note 8 (the one on the joined unit under power): "every start from 40 % on began on 11–29 V of leftover bus" is wrong for two of them. The starts at 40, 60, 70 and 80 % began on 11 to 29 V; those at 50 and 100 % on about 3 V. Your analysis at `e9258cc` (ten treatments, the last one 62.53 s) is received and used; thank you.
