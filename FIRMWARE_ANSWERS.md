@@ -2,6 +2,8 @@
 
 Reply to `bench/FIRMWARE_REQUIREMENTS_RevA.md`, **revision 2** (commit `c4be582` on `origin/bench`), written 14 December 2026 by the firmware-side assistant. Baseline `3ad40f1`, branch `rev-a-transformer`.
 
+**Status (update 14, 22 December 2026, 03:45): THE BOARD NOW CARRIES THE FULL MONOPOLAR CEILING (5000 mV) with the swept start, commit `2c93180`, read back from its boot line. Owner's decision (Martin, 22 December), taken with the condition of bench reply O11 still open: 40 % duty is measured only up to 150 V of bus. No treatment has been run or recorded with this build yet. See "Full-ceiling build on the board" under Verification.**
+
 **Status (update 13, 22 December 2026): the board now carries the swept-start build, commit `c859d80` (700 mV ceiling, 40 %, 600 to 500 kHz in 2 ms), read back from its own boot line. With the real Pi, 4 of 4 recorded starts sweep: first period 1667 ns, 2000 ns after 2.00 ms. See "Swept-start build on the board" under Verification.**
 
 **Status (update 12, 22 December 2026): the treatments of 02:45 to 02:57 are analysed press by press ("Joined unit, treatments" under Verification): 9 ran, 1 was discarded, all times as specified. New and important: whenever the processor is not running (power-off, power-on, held by the debugger), the pins read P500 high, HVDC high and SD low, which is "HV on, full command, driver enabled". The boot line now carries the git commit and the build switches. The swept-start build is built but NOT flashed yet: the board is part of the joined unit.**
@@ -783,6 +785,26 @@ In that reset (79 ms, held by the debugger) P500 and HVDC read high and SD low *
 - The sequence is as in the default build: PiEN 101 ms after Pi_Footswitch, SD 1.8 to 2.9 ms after PiEN, first pulse 99.9 ms after SD, HVDC 20.0 ms after the first pulse; at a stop the drive and HVDC go off within 10 µs of Pi_Footswitch, SD 99.9 ms later.
 - One press (03:25:58.2), 1.83 s after the stop of start 2, was discarded as specified and held 6.6 s without output. The next press, 1.6 s after that release, ran.
 - A start that fell into one of the 0.8 s gaps between files would not show. None is suspected: the levels at each file boundary continue from the file before.
+
+### Full-ceiling build on the board (22 December 2026, 03:40)
+
+**Decision:** Martin, as owner, on 22 December: full 5.0 V monopolar ceiling on the joined unit, together with the swept start. The request reached the firmware side as text pasted by Martin; nothing on `origin/bench` records it yet (latest entry: note 7). The condition written into `platformio.ini` (bench reply O11: do not use the full ceiling before 40 % duty has been measured above 150 V of bus) was pointed out before flashing and is still open; Martin confirmed the flash with it open.
+
+**Build:** commit `2c93180`, `-DSTART_SWEEP_ENABLE=1 -DHV_MONO_FULL_CEILING=1`, nothing else changed (40 % monopolar duty, 600 to 500 kHz in 2 ms with constant gap, slew 500 ms full scale, 3 s restart pause). `platformio.ini` itself is unchanged: a plain `pio run` still gives the bring-up ceiling without the sweep. PC test: 24 waveform checks, 0 failed.
+
+**Flash:** Martin confirmed the main board separated from the RF driver board and the HV supply, mains off. First J-Link attempt: communication timeout, verify failed. Second attempt: `Programming flash ... Done`, `O.K.`, `Verify successful.`
+
+**Boot line, verbatim from the UART after a reset** (`verification/2026-12-22_full-ceiling-2c93180/boot_reset_2MHz_4s.raw.gz`):
+
+```
+RA6T1 debug console (SCI2 @ 115200) up
+Rev A sequence: monopolar HV ceiling 5000mV (FULL), bipolar 2500mV, mono duty 40.0%, slew 500ms full scale, drive-before-HV 20ms, pause 3000ms, swept start ON (mono, sweep to 500 kHz)
+Build: git 2c93180, HV_MONO_FULL_CEILING=1 START_SWEEP_ENABLE=1 START_SWEEP_START_HZ=600000 START_SWEEP_MS=2
+```
+
+Status lines after it: `CEIL=5000mV`, `SD=1 HVDC=0 drv=0`.
+
+**Not done yet:** any treatment with this build. Expected P500 duty from the mapping measured today with the bring-up ceiling (2.46 / 6.7 / 13.7 % of a 14 % ceiling at slider 20 / 50 / 100 %): about 17.6 / 48 / 98 %. The press-by-press record follows when the treatments have been run.
 
 ### Not done, and why
 

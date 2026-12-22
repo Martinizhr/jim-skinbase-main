@@ -79,6 +79,12 @@ Footswitch = a jumper pushed on by hand. Channel map as found: the folder's READ
 | `boot_reset_2MHz_4s.raw.gz` | UART boot text after a reset | `Build: git c859d80, HV_MONO_FULL_CEILING=0 START_SWEEP_ENABLE=1 START_SWEEP_START_HZ=600000 START_SWEEP_MS=2`. P500 high, HVDC high, SD low during the 79 ms of the reset, with the Pi disconnected |
 | `roll_03*_10MHz_15s.raw.gz` | analyser 10 MHz, four starts with the real Pi | **4 of 4 starts sweep:** first 10 periods 1660 to 1670 ns (599 to 602 kHz), 1742-1746 / 1825-1829 / 1908-1910 / 1992-1994 ns at 0.5 / 1.0 / 1.5 / 2.0 ms, 2000 ns at 2.00 ms, never shorter afterwards, never both high. Sequence times as in the default build. One press 1.8 s after a stop discarded |
 
+## `2026-12-22_full-ceiling-2c93180/` — full-ceiling build flashed (no treatment yet)
+
+| File | Measurement | Result |
+|---|---|---|
+| `boot_reset_2MHz_4s.raw.gz` | UART boot text after a reset | `monopolar HV ceiling 5000mV (FULL)`, `Build: git 2c93180, HV_MONO_FULL_CEILING=1 START_SWEEP_ENABLE=1 START_SWEEP_START_HZ=600000 START_SWEEP_MS=2` |
+
 ## File formats
 
 - Scope `.csv`: time in s from the trigger (or capture start), then volts at the probe
