@@ -2,6 +2,8 @@
 
 Reply to `bench/FIRMWARE_REQUIREMENTS_RevA.md`, **revision 2** (commit `c4be582` on `origin/bench`), written 14 December 2026 by the firmware-side assistant. Baseline `3ad40f1`, branch `rev-a-transformer`.
 
+**Status (update 11, 22 December 2026): bench note 7 answered. Joined unit with the real Pi, HV supply mains off: channel map, Pi PWM, PiEN and the start and stop sequence measured; the board runs a default build (700 mV ceiling, no swept start). See "Joined unit, dry run" under Verification. One thing to know before the HV supply is switched on: an interrupted footswitch contact after the drive has started ends the treatment and the following held press is discarded.**
+
 **Status (update 10, 15 December 2026): first mains power-on measured. At switch-on the HV command (control voltage to the HV supply) sits at 0.3 V for about 0.35 s and then spikes to 2.26 V for some milliseconds before the firmware holds it at zero. See "First mains power-on" under Verification. No treatment has been run on mains yet.** On 3.3 V only (monopolar) these pass: first pulses (T1), running drive (T2), start and stop times (S1, S4), the command ramp, the fresh-press rule, and the swept start over a whole sweep (T9, after one fault in it was fixed).
 
 Read in this order: "Swept start" (new), "Response to bench notes 2 and 4", "Response to bench reply 1", then "What is implemented" and "Verification". The answers Q1 to Q13 and objections O1 to O12 are as first written, apart from notes marked *(update 2)* or *(update 3)*.
@@ -614,6 +616,94 @@ Default build, bring-up ceiling, monopolar, treatments started with the analyser
 - **Power cycle on the pin itself** (analyser): P500 is high for 4.6 ms at power-on, which is the 2.26 V spike after the filter, and for 172 ms at power-off, where no command voltage results.
 
 The HV supply's output was not measured. With the RF board absent the supply still received these commands.
+
+### Joined unit, dry run with the real Pi (22 December 2026, answer to bench note 7)
+
+Setup: main board, Raspberry Pi with the production app, HV supply (mains OFF), Rev A RF driver board. J-Link unplugged, analyser generator outputs not connected. **The footswitch was a jumper pushed on and off by hand, not the pedal.** Two analyser recordings of all 16 channels: 300 s at 100 kHz (mode change and six presses) and one start at 10 MHz. Files: `verification/2026-12-22_joined-dry-run/`.
+
+#### 1. Channel map
+
+Each wire was identified by its signature. **CH0, CH1 and CH8 to CH15 are where `BOARD.md` has them; nothing was swapped.** Four more wires carry signals that were not documented.
+
+| Channel | Signal | Signature |
+|---|---|---|
+| CH0 | P500, HV command PWM | 1 kHz PWM, present only during a treatment |
+| CH1 | LED | toggles every 10.5 ms all the time (see note) |
+| CH2 | HVDC (P014), new | high 20 ms after the first LH/RH pulse, low at the stop |
+| CH3 | SD (P102), new | low 100 ms before the first pulse, high 100 ms after the stop |
+| CH4 | footswitch input (P410), new | as CH13, 20 ms earlier at a press and 2 to 2.5 ms earlier at a release, with contact bounce |
+| CH5 | debug UART TX (P302), new | decodes at 115200 baud as the firmware's status line, one line every 280 ms |
+| CH6, CH7 | not identified | constant high |
+| CH8 | PiTreatEn | high while the app was in bipolar mode |
+| CH9 | PiEN | see 2 |
+| CH10 | PiSounder | pulses of 0.3 s and 0.6 s |
+| CH11 | Pi PWM | 1 kHz, duty follows the slider |
+| CH12 | Pi_Temp_OS | constant low (not over temperature) |
+| CH13 | Pi_Footswitch (P207) | debounced copy of CH4 |
+| CH14, CH15 | the 500 kHz pair | CH14 pulses first, CH15 1000 ns later |
+
+- **Which of CH14 and CH15 is LH is not settled.** `BOARD.md` has CH14 = RH, and the firmware pulses LH first. Either the two analyser wires are crossed or the labels are. Same open point as on 15 December (scope and analyser disagreed). It does not affect any time below.
+- LED: the main loop toggles it every pass (10.5 ms, 27 ms when a status line is sent). `BOARD.md` still describes a 5 Hz blink; the document is out of date, the firmware is as built.
+
+#### 2. What the Pi sends
+
+**Pi PWM: 1000.0 Hz** (periods 998.7 to 1001.3 µs at 10 MHz sampling). Duty against the app's slider:
+
+| Mode | Slider | Pi PWM duty | P500 duty, settled | Firmware's own figure (UART) |
+|---|---:|---:|---:|---|
+| Bipolar | 20 % | 57.0 % | not settled (treatment lasted 0.12 s) | |
+| Bipolar | 50 % | 67.0 % | 24.1 % | |
+| Monopolar | 20 % | 59.0 % | 2.4 % | |
+| Monopolar | 50 % | 74.0 % | 6.7 % | PiPWM=73.9 %, target 334 mV, DAC=6.6 % |
+| Monopolar | 100 % | 99.0 % | 13.7 % | |
+| Monopolar | 0 % | no PWM, line low | no treatment | |
+
+So the range is 57 to 99 % over the settings tried, and nothing at 0 %. This agrees with the July figures in `BOARD.md` (bipolar about 50 % + 0.35 x slider, monopolar about 50 % + 0.5 x slider, 99.0 % at full).
+
+**PiEN is not a standing enable. The Pi raises it for each press.** In 9 of 9 presses PiEN rose 100 to 101 ms after Pi_Footswitch went low, and the Pi PWM started 0.2 to 1.0 ms after PiEN. After a release PiEN fell 100 to 101 ms after Pi_Footswitch went high, and the Pi PWM stopped within 0.1 ms of PiEN. (Once the contact closed again for 63 ms right after the release; PiEN then fell 101 ms after the second release and the Pi PWM had stopped 54 ms earlier.) Between presses PiEN is low and there is no Pi PWM. Consequence: the firmware's treatment permit arrives about 100 ms after the debounced press, and the Pi's reaction time is part of every start.
+
+At 0 % the Pi raises PiEN but sends no PWM; the firmware does not start (as specified: no Pi PWM, no permit).
+
+#### 3. Start and stop with the real Pi
+
+One start at 10 MHz (monopolar, slider 50 %), times from the footswitch input going low for good:
+
+| Event | Time | Step | Specified |
+|---|---:|---:|---|
+| Footswitch input low (after 18 ms of bounce and one 100 ns spike) | 0 | | |
+| Pi_Footswitch (P207) low | 19.7 ms | 19.7 ms | 20 ms debounce |
+| PiSounder high, then PiEN high | 120.3 ms, 120.4 ms | 100.7 ms | Pi's reaction |
+| First Pi PWM edge | 120.8 ms | 0.5 ms | |
+| SD low | 122.5 ms | 2.1 ms after PiEN | at once when the permit is there |
+| First pulse of the pair | 222.3 ms | 99.81 ms after SD | 100 ms |
+| HVDC high | 242.2 ms | 19.96 ms after the first pulse | 20 ms |
+| First P500 pulse (2 µs wide) | 244.2 ms | 2.0 ms after HVDC | |
+| P500 at its final duty (6.68 %) | 277 ms | +2 µs per pulse, 33 ms | 500 ms for full scale |
+
+- **First pulses:** 500 kHz from the first period (2000 ns at 100 ns resolution; mean over the first 50 periods 501.0 kHz), first pulse complete, 800 ns wide; the second channel follows 1000 ns later; the two were never high together in 1.2 million periods.
+- The four slower starts in the 100 kHz recording agree: Pi_Footswitch to HVDC 222.6 to 222.8 ms, SD to HVDC 119.8 to 119.9 ms.
+
+Stops, five in the 100 kHz recording (10 µs resolution): **the last LH/RH pulse, the last P500 pulse and HVDC low all fall in the same sample as Pi_Footswitch going high** (P500 and HVDC within 0.02 ms). SD goes high 99.8 to 99.9 ms later. The footswitch input itself rises 2.0 to 2.5 ms before that (release debounce 3 ms nominal). A stop was not captured at 10 MHz; the press came late in the 15 s window.
+
+#### 4. Which build is on the board
+
+Read from the board's own UART status line and from the pulses, not from the records:
+
+| | Found | Evidence |
+|---|---|---|
+| Ceiling | **bring-up, 700 mV** | UART `CEIL=700mV`; P500 13.7 % at Pi PWM 99 % |
+| Swept start | **off** | first period 2000 ns (a sweep would start at 1667 ns); UART `PER=240` |
+| Firmware | Rev A sequencer of this branch | status line has the fields `ARM`, `SEQ`, `STOP`, `LOCK`; the times above |
+| Commit | **a default build of `f1372bf` or of `d695e76`; cannot be told apart** | the two differ only in the sweep handler, which is not compiled into a default build. The status line carries no commit. Nothing was flashed since 15 December |
+
+If the commit has to be certain, the next build should print its git hash in the boot line; say so if you want that.
+
+#### 5. Observations for the bench side
+
+- **An interrupted contact after the drive has started costs the whole treatment.** With the hand-held jumper almost every press had a first contact of 60 to 350 ms, a gap of 50 to 280 ms and then the steady contact. The gap is far longer than the 3 ms release debounce, so the firmware sees a release. In three presses the gap came before the Pi had raised PiEN: nothing had started, and the treatment ran normally on the second contact. In two (bipolar 20 %, monopolar 100 %) the drive was already running: it stopped after 0.12 s and 0.26 s, and the second contact, inside the 3 s restart pause, was discarded as specified (bench note 4). The jumper was then held for 15 s and 7 s with no output, while the Pi kept PiEN high and the Pi PWM running. This is the specified behaviour and the cause here is the jumper. Whether the real pedal makes a clean contact is not known; it should be looked at on CH4 before the rule is judged.
+- **A release during the 100 ms SD wait restarts without the pause.** In one press the contact opened 60 ms after SD went low, before the first pulse. SD went high 100 ms after that release and low again 1 ms later for the new start, and the treatment began about 160 ms later than the first attempt would have. No LH/RH pulse came out in between. Is "no pause when the drive never ran" what you want? It is what the sequencer does today.
+- The Pi does not show the user that a press was discarded (PiEN high, PWM running, sounder as usual). Not a firmware matter, but the Pi cannot know: there is no "RF active" line (see O2).
+- P500 pull-up not reworked, as decided: nothing new measured about that here.
 
 ### Not done, and why
 

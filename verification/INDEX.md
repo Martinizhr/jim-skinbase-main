@@ -56,6 +56,15 @@ during the pause discarded, fresh press needed after every stop, Pi PWM 60/75/99
 | (no file, scope levels) | HV command voltage against Pi PWM, drive running | idle 0.05 V; 50 % → 0.05 V; 60 % → 0.19 V; 75 % → 0.39 V; 99 % → 0.72 V. Step per percent of PWM-DAC duty = 49 mV, i.e. **4.9 V at 100 % duty** (assumed 5.0 V) on top of a 0.05 V offset. Scope accuracy about 3 %, and its own zero error is not calibrated out |
 | `hv_command_power_on.csv` | the three power-on captures as one table (t, HV command, charger, LH), 0.4 ms steps | for simulation; two 56 ms holes, marked in the header |
 
+## `2026-12-22_joined-dry-run/` — joined unit with the real Pi, HV supply mains off
+
+Footswitch = a jumper pushed on by hand. Channel map as found: the folder's README.
+
+| File | Measurement | Result |
+|---|---|---|
+| `session_100kHz_300s.raw.gz` | analyser 100 kHz, 300 s: mode change, six presses at different slider values | documented channel map confirmed, four more wires identified (HVDC, SD, footswitch input, UART). Pi PWM 1000.0 Hz; 57 / 67 % (bipolar 20 / 50 %), 59 / 74 / 99 % (monopolar 20 / 50 / 100 %), none at 0 %. PiEN rises 100 ms after Pi_Footswitch and falls 100 ms after it. Five stops: all outputs off in the same 10 µs sample as Pi_Footswitch, SD 99.8 ms later. Two treatments cut short by an interrupted contact, then the held press discarded |
+| `start_mono50_10MHz_2s8.raw.gz` | analyser 10 MHz, one start, monopolar 50 % | SD low 2.1 ms after PiEN; first pulse 99.81 ms after SD, 500 kHz from the first period (no sweep), 800 ns wide, second channel 1000 ns later, no overlap; HVDC 19.96 ms after the first pulse; P500 2.0 ms after HVDC, +2 µs per ms, final 6.68 % after 33 ms. UART: `CEIL=700mV`, `PER=240` |
+
 ## File formats
 
 - Scope `.csv`: time in s from the trigger (or capture start), then volts at the probe
@@ -72,5 +81,5 @@ README). Setup of each session: the `README.md` in each dated folder.
 
 ## Not measured yet
 
-SD (P102) and HVDC (P014) as pins; the HV bus (also during treatments on mains without the RF board: the supply gets a command up to 0.72 V); anything with the RF board; bipolar mode;
-PiEN removal; mode change; fault input.
+The HV bus (also during treatments on mains without the RF board: the supply gets a command up to 0.72 V); anything with the RF board; bipolar mode;
+PiEN removal during a treatment; mode change during a treatment; fault input; a 10 MHz capture of a stop on the joined unit; the real pedal.

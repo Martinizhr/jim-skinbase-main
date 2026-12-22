@@ -53,6 +53,11 @@ Channel assignments currently in use (see `KINGST_LA1016_LOGIC_ANALYZER_USAGE.md
 |------------|--------|--------|
 | CH0  | P500 | PWM-DAC (GTIOC11A) |
 | CH1  | P106 | Fault LED |
+| CH2  | P014 | HVDC (found 22 Dec 2026 by signature) |
+| CH3  | P102 | SD (found 22 Dec 2026 by signature) |
+| CH4  | P410 | Footswitch input, before the debounce (found 22 Dec 2026) |
+| CH5  | P302 | Debug UART TX (found 22 Dec 2026; decodes as the status line) |
+| CH6, CH7 | ? | constant high on 22 Dec 2026, not identified |
 | CH8  | P111 | PiTreatEn (input from Pi) |
 | CH9  | P200 | PiEN (input from Pi) |
 | CH10 | P101 | PiSounder (input from Pi; drive via PWM2 to test) |
@@ -61,6 +66,10 @@ Channel assignments currently in use (see `KINGST_LA1016_LOGIC_ANALYZER_USAGE.md
 | CH13 | P207 | Pi_Footswitch (output to Pi) |
 | CH14 | P400 | RH (GTIOC6A) |
 | CH15 | P401 | LH (GTIOC6B) |
+
+Checked by signature on the joined unit on 22 December 2026: CH0, CH1 and CH8 to CH15
+are as listed. CH14 pulses first and CH15 1000 ns later, which does not fit "RH lags
+LH" with the labels above; which of the two wires is on which pin is still open.
 
 The footswitch **input** (P410) has no capture channel; for testing, jumper the
 LA's **PWM1** output to P410. Drive it as:
@@ -79,7 +88,7 @@ J-Link (`PIDR 0x40040086` bit10 = P410, `PODR 0x40040040` bit7 = P207).
 
 ## Functional blocks brought up
 
-- **Fault LED (P106)** — GPIO blink. Validated 5.00 Hz / 50% on the LA.
+- **Fault LED (P106)** — GPIO blink. Validated 5.00 Hz / 50% on the LA. (That was the first blink program. The present main loop toggles it every pass: every 10.5 ms, measured 22 Dec 2026.)
 - **Phase-shifted PWM (GPT channel 6 → P400/P401)** — two interleaved pulses
   that share one duty, with RH delayed 180° from LH (NOT complementary):
   - 500 kHz (PCLKD 120 MHz, **240-count** full cycle → ~0.42 % duty resolution).

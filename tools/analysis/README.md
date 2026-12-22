@@ -14,6 +14,10 @@ The scope scripts need numpy; `scope_autowatch.py` needs the scope environment
 | `scope_power_cycles.py DIR` | folder of `power_HHMMSS_mmm.csv` from `scope_autowatch.py` | joins the captures in time; HV command and charger levels around power-on/off |
 | `la_raw_summary.py FILE.raw RATE_HZ [n]` | any `la_pwm` capture | per channel: start level, edges, first n edge times |
 | `la_sr_summary.py FILE.sr [n]` | sigrok session file | the same for `.sr` |
+| `la_all_channels.py FILE.raw RATE_HZ` | any `la_pwm` capture | all 16 channels without names: start level, edges, edge times (to identify wires) |
+| `la_pi_session.py FILE.raw` | `session_100kHz_300s.raw` (22 Dec) | Pi PWM frequency and duty per PiEN window, P500 duty per treatment, LED, footswitch input edges |
+| `la_first_pulses.py FILE.raw` | 10 MHz capture of a start | LH/RH periods and widths from the first pulse, which channel leads, overlap |
+| `la_uart_ramp.py FILE.raw` | 10 MHz capture of a start | decodes the UART status lines on CH5; P500 ramp; Pi PWM jitter |
 | `scope_autowatch.py OUTDIR SECONDS TIME_DIV_INDEX` | the scope | free-running recorder; saves captures with activity |
 
 Capture tools: `tools/scope.py` (scope), `~/sr/bin/la_pwm` built from `tools/la_pwm.c`
