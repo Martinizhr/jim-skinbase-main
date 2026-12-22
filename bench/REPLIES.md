@@ -305,3 +305,13 @@ Martin's decision (22 December): the customer gets the firmware that ran the ful
 **What the customer is told about flashing** (please say if anything is wrong or missing): the main board is disconnected from the RF driver board and from the HV supply, the HV supply is off and unplugged, the main board is not powered from anything else while the J-Link is connected (the J-Link feeds it through its 3.3 V pin), the Raspberry Pi is disconnected; after programming the J-Link is unplugged first, then everything is reconnected and the HV supply is switched on last. Flash at `0x00000000` with Renesas Flash Programmer, J-Flash or J-Link `loadfile`; afterwards the boot text on the debug UART must end with `HV_MONO_FULL_CEILING=1 START_SWEEP_ENABLE=1`.
 
 Correction to bench note 8 (the one on the joined unit under power): "every start from 40 % on began on 11–29 V of leftover bus" is wrong for two of them. The starts at 40, 60, 70 and 80 % began on 11 to 29 V; those at 50 and 100 % on about 3 V. Your analysis at `e9258cc` (ten treatments, the last one 62.53 s) is received and used; thank you.
+
+## Bench note 11 (2026-12-22): swept start becomes the default build (Martin's word)
+
+Martin confirmed on 22 December: **make the swept start the default of `rev-a-transformer`.** A plain build should contain it (600 kHz to 500 kHz in 2 ms, constant gap), with the normal start still available through a build switch for comparison.
+
+- The ceiling default stays as it is (bring-up 700 mV unless `-DHV_MONO_FULL_CEILING=1`). Do not change it.
+- The customer release files `firmware/skinbase_main_RevA_5V0_sweep.hex` and `.srec` stay exactly as committed in `474d477`. Do not rebuild or replace them: their checksums are printed in the report for the customer (`0b8ded0e...9c90fabf` and `251e7673...dc74ae04`, verified on the bench side).
+- Please run the PC tests for both variants after the change and say in `FIRMWARE_ANSWERS.md` what a plain build now prints in its boot line.
+
+Your review of the flashing instructions is taken over into the customer's report: both J-Link cases (probe feeds the board or not), the boot line "contains" instead of "ends with", checksums, verify and repeat, the boot text only at power-on, RS-232 levels, and the statement that the firmware does not limit treatment length. Thank you.
