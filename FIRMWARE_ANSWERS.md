@@ -2,6 +2,8 @@
 
 Reply to `bench/FIRMWARE_REQUIREMENTS_RevA.md`, **revision 2** (commit `c4be582` on `origin/bench`), written 14 December 2026 by the firmware-side assistant. Baseline `3ad40f1`, branch `rev-a-transformer`.
 
+**Status (update 15, 22 December 2026, 04:40): ten treatments recorded with the full-ceiling build `2c93180`, slider 20 to 100 %. P500 settles at 17.8 / 47.8 / 97.8 % for slider 20 / 50 / 100 %, as expected. No discarded press, no early stop; start and stop times as before. See "Treatments with the full ceiling" under Verification.**
+
 **Status (update 14, 22 December 2026, 03:45): THE BOARD NOW CARRIES THE FULL MONOPOLAR CEILING (5000 mV) with the swept start, commit `2c93180`, read back from its boot line. Owner's decision (Martin, 22 December), taken with the condition of bench reply O11 still open: 40 % duty is measured only up to 150 V of bus. No treatment has been run or recorded with this build yet. See "Full-ceiling build on the board" under Verification.**
 
 **Status (update 13, 22 December 2026): the board now carries the swept-start build, commit `c859d80` (700 mV ceiling, 40 %, 600 to 500 kHz in 2 ms), read back from its own boot line. With the real Pi, 4 of 4 recorded starts sweep: first period 1667 ns, 2000 ns after 2.00 ms. See "Swept-start build on the board" under Verification.**
@@ -804,7 +806,33 @@ Build: git 2c93180, HV_MONO_FULL_CEILING=1 START_SWEEP_ENABLE=1 START_SWEEP_STAR
 
 Status lines after it: `CEIL=5000mV`, `SD=1 HVDC=0 drv=0`.
 
-**Not done yet:** any treatment with this build. Expected P500 duty from the mapping measured today with the bring-up ceiling (2.46 / 6.7 / 13.7 % of a 14 % ceiling at slider 20 / 50 / 100 %): about 17.6 / 48 / 98 %. The press-by-press record follows when the treatments have been run.
+**Expected P500 duty** from the mapping measured with the bring-up ceiling: about 17.6 / 48 / 98 % at slider 20 / 50 / 100 %.
+
+#### Treatments with the full ceiling (22 December 2026, 04:03 to 04:38)
+
+Real Pi and footswitch, monopolar, analyser at 100 kHz in consecutive 300 s files (`verification/2026-12-22_full-ceiling-2c93180/`). Clock times are the PC's, good to about 0.3 s. Whether the RF board and the HV supply were connected and powered was not recorded on this side. The slider column is derived from the Pi PWM with the Pi's mapping (50 % + 0.5 x slider, 99 % at full); the value shown by the app was not reported to me.
+
+| # | Press (Pi_Footswitch low) | Slider | Pi PWM | P500 settled | PiEN after press | First pulse after press | HVDC after press | Treatment (HVDC high) | Release (Pi_Footswitch high) | Pedal release to drive off |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---|---:|
+| 1 | 04:04:06.59 | 20 % | 59.0 % | 17.81 % | 100.4 ms | 201.9 ms | 221.9 ms | 60.93 s | 04:05:07.74 | 2.11 ms |
+| 2 | 04:05:21.56 | 30 % | 64.0 % | 27.80 % | 100.7 ms | 202.9 ms | 222.9 ms | 56.31 s | 04:06:18.09 | 2.27 ms |
+| 3 | 04:07:18.76 | 30 % | 64.0 % | 27.81 % | 101.0 ms | 203.0 ms | 222.9 ms | 30.62 s | 04:07:49.61 | 2.50 ms |
+| 4 | 04:09:00.71 | 40 % | 69.0 % | 37.80 % | 101.0 ms | 202.8 ms | 222.8 ms | 38.32 s | 04:09:39.25 | 2.88 ms |
+| 5 | 04:12:49.25 | 50 % | 74.0 % | 47.80 % | 101.2 ms | 203.8 ms | 223.7 ms | 66.76 s | 04:13:56.23 | 2.54 ms |
+| 6 | 04:15:59.05 | 60 % | 79.0 % | 57.81 % | 100.3 ms | 201.9 ms | 221.8 ms | 28.09 s | 04:16:27.37 | 1.97 ms |
+| 7 | 04:17:44.85 | 70 % | 84.0 % | 67.83 % | 100.4 ms | 202.8 ms | 222.8 ms | 34.22 s | 04:18:19.29 | 2.70 ms |
+| 8 | 04:20:03.21 | 80 % | 89.0 % | 77.76 % | 100.3 ms | 201.9 ms | 221.9 ms | 29.39 s | 04:20:32.82 | 2.40 ms |
+| 9 | 04:27:22.95 | 100 % | 99.0 % | **97.77 %** | 100.8 ms | 202.9 ms | 222.8 ms | 30.92 s | 04:27:54.09 | 2.12 ms |
+| 10 | 04:33:30.59 | 100 % | 99.0 % | **97.79 %** | 100.5 ms | 202.8 ms | 222.7 ms | 62.53 s | 04:34:33.35 | 1.98 ms |
+
+- **P500 against the expectation (about 17 / 48 / 98 % at slider 20 / 50 / 100 %): 17.8 / 47.8 / 97.8 %.** Over the whole range the duty rises by 10.0 points for every 5 points of Pi PWM, without a kink.
+- **Ten presses, ten treatments. No press was discarded and no treatment ended before the release.** The shortest interval between a stop and the next press was 13.8 s (2 after 1).
+- **Stop, all ten:** HVDC low and the last P500 pulse within 0.02 ms of Pi_Footswitch going high; SD high 99.8 to 99.9 ms later; PiEN low 100.1 to 101.9 ms later. "Pedal release to drive off" in the table is the time from the footswitch input going high to Pi_Footswitch going high (the release debounce), because the drive ends in the same sample as Pi_Footswitch.
+- **The moment of the last LH/RH pulse cannot be read better than about 0.5 ms from these files.** At 100 kHz the 500 kHz pulses alias into runs of equal samples up to 0.5 ms long, so "last high sample" is not the last pulse. HVDC and P500 are exact to 10 µs. A stop at 10 MHz was captured this morning with the bring-up build (drive off within 10 µs of Pi_Footswitch).
+- **The sweep cannot be seen at 100 kHz.** That it is in a build of this source was shown at 10 MHz with `c859d80`; this build differs from it only in the ceiling switch and its boot line says `START_SWEEP_ENABLE=1`. It was not measured again with `2c93180`.
+- Treatments 5 and 7 run over a change of file; HVDC is high at the end of one file and at the start of the next, with 8 to 15 ms not recorded in between.
+- The footswitch input shows a few edges shorter than the debounce at some releases (four within 10 µs at the release of treatment 2, for example). None reached Pi_Footswitch.
+- No mode change, no power interruption, Pi_Temp_OS low throughout.
 
 ### Not done, and why
 
