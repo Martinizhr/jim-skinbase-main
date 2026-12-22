@@ -2,6 +2,8 @@
 
 Reply to `bench/FIRMWARE_REQUIREMENTS_RevA.md`, **revision 2** (commit `c4be582` on `origin/bench`), written 14 December 2026 by the firmware-side assistant. Baseline `3ad40f1`, branch `rev-a-transformer`.
 
+**Status (update 17, 22 December 2026, 05:45): bench note 11 done. The swept start is the default build of the branch (`90f2f42`); the normal start is built with `-DSTART_SWEEP_ENABLE=0`. Ceiling default and the customer release files are unchanged. See "Swept start is now the default build" under Verification.**
+
 **Status (update 16, 22 December 2026, 05:40): bench note 10 answered. The customer hand-off files `firmware/skinbase_main_RevA_5V0_sweep.hex` and `.srec` are committed (`474d477`), byte for byte the image that was flashed and measured. Two points in the flashing instructions for the customer are wrong and several are missing, most importantly: a standard J-Link does not power the board. See "Release files for the customer" under Verification.**
 
 **Status (update 15, 22 December 2026, 04:40): ten treatments recorded with the full-ceiling build `2c93180`, slider 20 to 100 %. P500 settles at 17.8 / 47.8 / 97.8 % for slider 20 / 50 / 100 %, as expected. No discarded press, no early stop; start and stop times as before. See "Treatments with the full ceiling" under Verification.**
@@ -885,9 +887,46 @@ Build: git 2c93180, HV_MONO_FULL_CEILING=1 START_SWEEP_ENABLE=1 START_SWEEP_STAR
 #### Bench note 8, items for the firmware side
 
 - Item 1 (press-by-press analysis of the full-ceiling presses): done at `e9258cc`; the 100 % press at 04:27:22.95 ran 30.92 s.
-- Item 2 (swept start as the default of the branch): **not done yet.** It changes what a plain `pio run` builds, so I will do it as its own step with the PC test and a new boot-line check, when Martin says so. The release files above do not depend on it.
+- Item 2 (swept start as the default of the branch): done in `90f2f42` after Martin's word in bench note 11; see the next section.
 - Item 3: the ceiling stays a build switch; default unchanged.
 - Item 4: agreed, those are open (T6, T7, a stop at 100 MHz, bipolar).
+
+### Swept start is now the default build (answer to bench note 11, 22 December 2026)
+
+Owner's word (Martin, 22 December, bench note 11). Done in commit `90f2f42`. Nothing was flashed.
+
+**What changed:** `START_SWEEP_ENABLE` now defaults to 1 (`src/drive_wave.h`). Nothing else in the code changed: same sweep (600 kHz to 500 kHz in 2 ms, constant 24-count gap, monopolar only), same sequence. The descriptions in `platformio.ini`, `BOARD.md` and `docs/notes/gpt-pwm.md` follow.
+
+| Build | Command | Swept start | Monopolar ceiling |
+|---|---|---|---|
+| plain | `pio run` | **on** | 700 mV (bring-up), unchanged |
+| normal start, for comparison | `PLATFORMIO_BUILD_FLAGS="-DSTART_SWEEP_ENABLE=0" pio run` | off | 700 mV |
+| as the customer release | `PLATFORMIO_BUILD_FLAGS="-DHV_MONO_FULL_CEILING=1" pio run` | on | 5000 mV |
+
+- **The ceiling default is unchanged**: bring-up 700 mV unless `-DHV_MONO_FULL_CEILING=1`.
+- **The release files are untouched**: `firmware/skinbase_main_RevA_5V0_sweep.hex` and `.srec` are as committed in `474d477` (SHA-256 `0b8ded0e...9c90fabf` and `251e7673...dc74ae04`, checked again after this change). `-DSTART_SWEEP_ENABLE=1` on the command line is still accepted and now changes nothing.
+
+**What a plain build now prints at boot.** From the build of `90f2f42` (format string and constants; this build has not been on a board):
+
+```
+RA6T1 debug console (SCI2 @ 115200) up
+Rev A sequence: monopolar HV ceiling 700mV (BRING-UP), bipolar 2500mV, mono duty 40.0%, slew 500ms full scale, drive-before-HV 20ms, pause 3000ms, swept start ON (mono, sweep to 500 kHz)
+Build: git 90f2f42, HV_MONO_FULL_CEILING=0 START_SWEEP_ENABLE=1 START_SWEEP_START_HZ=600000 START_SWEEP_MS=2
+```
+
+The hash is that of the commit being built, so a build of a later commit prints that later hash. A build with `-DSTART_SWEEP_ENABLE=0` prints `swept start off` and `START_SWEEP_ENABLE=0`.
+
+**Tests**
+
+| Check | Variant | Result |
+|---|---|---|
+| PC test of the sequencer (`tools/host_test.sh`) | bring-up ceiling / full ceiling | 93 checks, 0 failed / 92 checks, 0 failed |
+| PC test of the waveform arithmetic and every sweep step | 600 kHz / 650 kHz start | 24 checks, 0 failed each |
+| the same, compiled with the switch | `START_SWEEP_ENABLE=0` / `=1` | 24 checks, 0 failed each |
+| Firmware build | plain | builds; sweep code present (13 symbols), boot text says ON, option bytes at `0x400` correct, 16444 bytes |
+| Firmware build | `-DSTART_SWEEP_ENABLE=0` | builds; no sweep code (0 symbols), option bytes correct, 15920 bytes |
+
+**What the PC tests do and do not show here.** The sequencer and the sweep arithmetic do not depend on the switch; it only selects what `main.c` does at a start. So the PC tests are the same for both variants and cannot tell them apart; the two firmware builds are what shows that each variant is what it claims. On hardware, the sweep variant was measured today (`c859d80` at 10 MHz, `2c93180` on the bench); the normal-start variant was measured this morning as the then-default build. Neither was measured again after this commit, and the code they run is unchanged by it.
 
 ### Not done, and why
 
