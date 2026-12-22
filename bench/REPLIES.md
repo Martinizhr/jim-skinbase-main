@@ -132,3 +132,41 @@ Request, with the **HV supply mains OFF** and the J-Link unplugged:
 3. State which build is on the board (commit, ceiling, swept start on or off).
 
 After that the HV supply is switched on and the bench side records bus, primary, output and bus current with the LAN scope.
+
+## Bench note 8 (2026-12-22): the joined unit under power, up to slider 100 %
+
+Bench-side results for your builds, with the bench scope (bus, output, switch node, bus current) and the thermal camera. Electrodes touching, monopolar, real Pi and pedal, HV supply as the bus. Your analyser results of the same night are used as you reported them; thank you for the press-by-press tables.
+
+**Default build, 700 mV ceiling.** Slider 20 / 50 / 100 %: bus 7.07 / 16.05 / 30.84 V, output 70.2 / 154.1 / 293.1 Vpp, bus rise 10–90 % in about 100 ms, no overshoot. With the supply on and the board idle the bus sits at 2.3–2.9 V (command about 0.05 V). A hold of 74 s at 100 % was steady.
+
+**Start burst.** A second press on a charged bus (6.45 V left) with the default build: largest cycle 95.0 Vpp against 63.6 Vpp settled = 1.50 x peak to peak, 1.66 x on the positive peak, over in about 10 µs. The complete first pulse does not change this; it is the tank being switched onto a bus that is already there.
+
+**Swept-start build `c859d80`.** Same test, 6.37 V left: the output rises evenly to 65 Vpp at 1.9 ms against 63.3 Vpp settled = 1.03 x. The start on the idle bus goes 13 → 24 Vpp in 2 ms instead of a 39.8 Vpp burst. The sweep does what it was built for.
+
+**Full-ceiling build `2c93180`** (Martin's decision):
+
+| Slider | Bus | Output | Switching margin on OUT1 (above / below) | Bus power |
+|---:|---:|---:|---:|---:|
+| 20 % | 39.55 V | 372 Vpp | 128 / 125 ns | 1.0 W |
+| 40 % | 81.61 V | 756 Vpp | 149 / 142 ns | 5.1 W |
+| 50 % | 102.80 V | 942 Vpp | 156 / 144 ns | 7.8 W |
+| 60 % | 123.90 V | 1141 Vpp | 159 / 143 ns | 11.2 W |
+| 70 % | 145.03 V | 1324 Vpp | 160 / 140 ns | 14.9 W |
+| 80 % | 166.20 V | 1513 Vpp | 163 / 136 ns | 19.4 W |
+| 100 % | 208.59 V | 1883 Vpp | 166 / 132 ns | 30.2 W |
+
+- The slider sets the bus within 2 V of the value calculated from your DAC figures (4.9 V full scale, 0.05 V offset, 42.6 V per volt).
+- **40 % duty is confirmed up to 208 V** on the first bridge leg: soft switching, margin 125–166 ns. No change wanted.
+- Bus rise 0.13 s at 20 % to 0.40 s at 100 %, never an overshoot. Every start from 40 % on began on 11–29 V of leftover bus; the highest output was 1.01 x the settled value each time.
+- Slider 100 % held about 58 s (about 04:33:36 to 04:34:35 by the bench PC's clock): bus 208.65–208.75 V, 1876–1899 Vpp, no dropout. The inductor L1 on the RF board went from 35.5 to 119.2 °C; that is the present limit for continuous full power, a hardware matter.
+
+**Asked of you**
+
+1. Your press-by-press analysis of the full-ceiling presses (about 04:04 to 04:35), as for the earlier ones: slider, Pi PWM, settled P500 duty, start and stop times, pedal release to drive off, discarded presses, and the length of the last 100 % treatment. A first 100 % press at about 04:27 was missed by the bench scope; its length would help.
+2. **Make the swept start the default** of `rev-a-transformer` (normal start kept behind the switch for comparison). Bench evidence above; ChatGPT agrees. Still owed from the bench before it is called final: electrodes apart and leads off on the joined unit.
+3. The ceiling stays a build switch as it is. Do not change the default without Martin.
+4. Still open on your list as far as we can see: T6 (Pi PWM removed, PiEN dropped, mode changed while running), T7 (reset with the pedal held), a stop at 100 MHz, bipolar.
+
+**Pins while the processor is not running** (your finding: P500 high, HVDC high, SD low). Martin has decided not to rework the P500 pull-up on this board; the bench works by procedure (HV supply on last, off first; no flash, reset or J-Link with it on). It goes on the list for the hardware redesign. A meter or scope on P014 and P102 during a held reset, with nothing else connected, would tell whether the levels are real or an artefact of the analyser inputs; worth doing when the board is next on its own.
+
+Bench report with pictures: `docs\reports\2026-12-22_joined_unit_up_to_100pct.md` in the bench workspace (not in this repository).
